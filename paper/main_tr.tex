@@ -1,0 +1,451 @@
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[shorthands=off,turkish]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+
+\newcommand{\RQ}[1]{\textbf{AS#1}}
+
+\title{Loglar Düz Metin Değildir: Büyük Dil Modeli\\Tokenizer'larının Sistem Loglarındaki Verimliliği Üzerine\\Ampirik Bir Çalışma}
+\author{%
+  Yazar Adı\\
+  Bölüm, Üniversite\\
+  \texttt{email@university.edu}
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{center}
+\small\emph{Bu metin, İngilizce makalenin Türkçe çevirisidir. Şekiller ve tablo içerikleri özgün (İngilizce) haliyle bırakılmıştır.
+Ondalık ayırıcı olarak, tablo ve şekillerle tutarlı olması için nokta kullanılmıştır.}
+\end{center}
+
+\begin{abstract}
+Büyük dil modelleri (BDM'ler) log ayrıştırma ve log tabanlı anomali tespitinde giderek daha fazla kullanılmaktadır;
+ancak bu modellerin tokenizer'ları (belirteçleyicileri) zaman damgaları, IP adresleri, onaltılık tanımlayıcılar ve dosya
+yollarıyla dolu, makine tarafından üretilmiş loglar üzerinde değil, doğal dil metinleri üzerinde eğitilmiştir.
+BDM'lerin maliyeti, gecikmesi ve bağlam kapasitesi token sayısıyla ölçeklendiğinden, bir tokenizer'ın logları ne kadar
+verimli kodladığı pratik bir sorundur.
+Yaygın olarak kullanılan 11 tokenizer'ı (GPT-4o, GPT-4, Llama~3, Qwen~2.5, DeepSeek-V3, Phi-4, Mistral, Gemma~2, BERT,
+RoBERTa ve T5), Loghub kıyaslama veri setindeki 16 sistemden alınan 32{.}000 log satırı üzerinde, İngilizce düz metinle
+karşılaştırmalı olarak sistematik biçimde ölçüyoruz.
+Bulgularımız şunlardır: (i)~loglar, düz metne kıyasla karakter başına $1.7$--$2.5\times$, tekil sistemlerde ise
+$3.1\times$'e kadar daha fazla token gerektirir; (ii)~zaman damgaları, sayılar ve tanımlayıcılar gibi değişken alanlar
+karakterlerin \%44'ünü, ancak tokenlerin \%57--71'ini oluşturur; (iii)~tek bir tasarım kararı, yani rakamların tek tek
+bölünüp bölünmediği, modern BDM tokenizer'ları arasındaki farkların büyük kısmını açıklar. Rakamları bölen tokenizer'lar
+(Qwen~2.5, Gemma~2, Mistral) düz metinde GPT-4o'nun \%14 yakınında kalırken loglarda ondan \%38--50 daha fazla token
+gerektirir; dolayısıyla düz metindeki verimlilik sıralamaları loglara taşınmaz.
+Ayrıca basit ön işlemenin israfın büyük kısmını geri kazandırdığını gösteriyoruz: satır başlığını atmak ve değişkenleri
+düzenli ifadelerle maskelemek tokenlerin \%62--82'sinden tasarruf sağlar ve bu, kusursuz (oracle) bir log
+ayrıştırıcısıyla aynı sonucu verir; 100 satırlık pencerelerde şablon tekilleştirme ise \%92--96 tasarruf sağlar.
+Loglar üzerinde eğitilen bayt düzeyli BPE tokenizer'ları yalnızca kendi alanlarında yardımcı olur: başka sistemler
+üzerinde eğitildiklerinde genel BDM tokenizer'larından daha az verimlidirler.
+Son olarak, BGL veri seti üzerindeki bir aşağı yönlü (downstream) deneme, maskelemenin token sayısını $7\times$ azalttığını
+ve anomali tespiti F1 skorunda ölçülebilir bir kayba yol açmadığını, rakamları bölen tokenizer'ların fazladan tokenlerinin ise
+hiçbir fayda sağlamadığını göstermektedir.
+BDM tabanlı log analitiğinin token farkındalığıyla tasarlanmasını desteklemek için kodu ve sistem bazında sonuçları
+paylaşıyoruz.
+\end{abstract}
+
+% =====================================================================
+\section{Giriş}
+% =====================================================================
+Sistem logları, yazılım sistemlerinde izleme, sorun giderme ve anomali tespiti için birincil bilgi kaynağıdır ve log
+analitiği AIOps'un temel görevlerinden biridir.
+DeepLog~\cite{du2017deeplog} ve LogBERT~\cite{guo2021logbert} gibi göreve özgü derin öğrenme modelleriyle geçen on yılın
+ardından, son çalışmalar log ayrıştırma ve anomali tespitinde giderek daha fazla önceden eğitilmiş dil modellerini ve
+BDM'leri kullanmaktadır~\cite{guan2024logllm,llm4log2026,llmlogbench2026}.
+Bu modeller hiçbir zaman karakterleri görmez; kelime dağarcığı web metinlerinden, koddan ve kitaplardan öğrenilmiş bir alt
+kelime tokenizer'ının (BPE~\cite{sennrich2016bpe}, WordPiece~\cite{devlin2019bert} veya Unigram~\cite{kudo2018unigram})
+ürettiği \emph{tokenleri} görür.
+
+Bir log satırının kaç tokene dönüştüğü üç açıdan önemlidir. BDM çıkarımının parasal maliyeti ve gecikmesi token sayısıyla
+ölçeklenir; son çalışmalar BDM tabanlı tespitin değerlendirme çalıştırması başına yüzlerce ile binlerce dolar arasında
+maliyet doğurduğunu bildirmektedir~\cite{fame2026,llmlogbench2026}. Bağlam pencereleri token cinsinden ölçüldüğünden,
+token verimliliği bir istemin (prompt) ya da bir modelin girdi penceresinin (ör. BERT tarzı modeller için 512
+token~\cite{lee2021lanobert}) kaç log satırı alabileceğini belirler. Son olarak, bir tokenizer'ın tanımlayıcıları,
+sayıları ve adresleri nasıl parçaladığı, bir modelin bunlardan ne öğrenebileceğini şekillendirir.
+
+Doğal diller için tokenizer verimliliği iyi çalışılmıştır: tokenizer'lar bazı diller için İngilizceye göre birkaç kat daha
+fazla tokene ihtiyaç duyabilir~\cite{petrov2023unfairness,rust2021tokenizer}. Loglar için ise uygulayıcılar ``token başına
+4 karakter'' gibi kestirimlere ve geçici sıkıştırma araçlarına güvenirken, araştırma literatürü token sayılarını yalnızca
+dolaylı olarak, örneğin bir tespit modelinin içindeki özel bir tokenizer için~\cite{contralog2026}, raporlamaktadır.
+Bildiğimiz kadarıyla, güncel BDM'lerin tokenizer'larını loglar üzerinde sistematik olarak karşılaştıran, maliyetlerini log
+alanı türlerine göre ayrıştıran ya da standart ön işlemenin ne kadarını geri kazandırdığını nicel olarak ortaya koyan bir
+çalışma bulunmamaktadır.
+
+Bu boşluğu dört araştırma sorusuyla (AS) ele alıyoruz:
+\begin{itemize}
+  \item[\RQ{1}] Hazır BDM tokenizer'ları sistem loglarını düz metne kıyasla ne kadar verimli kodlar?
+  \item[\RQ{2}] Tokenleri hangi sözcüksel alan türleri (zaman damgaları, sayılar, tanımlayıcılar, \dots) tüketir?
+  \item[\RQ{3}] Standart ön işleme adımları ne kadar token tasarrufu sağlar ve loglara özgü tokenizer'lar yardımcı olur mu?
+  \item[\RQ{4}] Tokenizer seçimi ve token tasarrufu sağlayan ön işleme, aşağı yönlü bir anomali dedektörünün öğrenebileceklerini değiştirir mi?
+\end{itemize}
+
+\paragraph{Katkılar.}
+(1)~11 tokenizer'ın 16 Loghub sistemi üzerinde, düz metin referansıyla ölçülmesi (\S\ref{sec:rq1}).
+(2)~Her tokeni sözcüksel bir alan türüne atayan ve değişken alanların, özellikle de rakamların, token maliyetine baskın
+geldiğini gösteren karakter düzeyinde bir atama yöntemi (\S\ref{sec:rq2}).
+(3)~Rakam bölmenin, modern BDM tokenizer'ları arasındaki loglardaki farkların ana kaynağı olduğunun ve düz metne dayalı
+verimlilik sıralamalarını tersine çevirdiğinin belirlenmesi (\S\ref{sec:rq1}--\ref{sec:rq2}).
+(4)~Ham satırlardan şablon tekilleştirmeye uzanan bir ön işleme merdiveni boyunca, loglara özgü BPE tokenizer'ları da
+dahil olmak üzere, token tasarruflarının nicel olarak ortaya konması (\S\ref{sec:rq3}).
+(5)~BGL üzerinde aşağı yönlü bir deneme (\S\ref{sec:rq4}) ve pratik öneriler (\S\ref{sec:discussion}).
+Tüm kod ve sonuçlar herkese açık olarak paylaşılmaktadır.
+
+% =====================================================================
+\section{Arka Plan ve İlgili Çalışmalar}
+\label{sec:related}
+% =====================================================================
+\paragraph{Dil modelleriyle log analitiği.}
+Loglar yarı yapılandırılmıştır: bir \emph{başlık} (zaman damgası, seviye, bileşen, süreç kimliği) ve ardından bir loglama
+ifadesinden üretilmiş serbest metinli bir \emph{mesaj}, yani değişken \emph{parametreler} içeren sabit bir \emph{şablon}
+gelir. Klasik işlem hatları önce mesajları, örneğin Drain~\cite{he2017drain} ile, şablonlara ayrıştırır ve ardından şablon
+dizilerini modeller~\cite{du2017deeplog,le2022howfar}.
+Ayrıştırıcı hataları aşağı yönlü görevlere yayılır; bu da hafifçe ön işlenmiş mesajları BERT tarzı kodlayıcılara veren,
+ayrıştırıcı gerektirmeyen yaklaşımları teşvik etmiştir~\cite{le2021neurallog,lee2021lanobert}. NeuralLog alfabetik olmayan
+tokenleri kaldırır~\cite{le2021neurallog}; LAnoBERT asgari düzeyde düzenli ifade ön işlemesi uygular~\cite{lee2021lanobert};
+LogLLM ise IP adresleri, onaltılık tanımlayıcılar ve sayılar gibi değişkenleri bir yer tutucuyla değiştirir ve bunun log
+ayrıştırıcılarından daha iyi sonuç verdiğini bildirir~\cite{guan2024logllm}.
+Bu çalışmalar ön işlemeyi doğruluk açısından gerekçelendirir; biz ise onun token sayıları üzerindeki etkisini nicel olarak
+ölçüyoruz.
+
+\paragraph{BDM tabanlı log analizinin maliyeti.}
+BDM tabanlı anomali tespiti kıyaslamaları tahmin başına API maliyetlerini raporlar~\cite{llmlogbench2026}; FAME ise log
+hacmiyle doğrusal olarak ölçeklenen bağlam içi BDM çıkarım maliyetlerini tahmin eder~\cite{fame2026}.
+Ampirik bir çalışma, benzer doğruluğa sahip modellerin hesaplama maliyeti açısından belirgin biçimde
+farklılaşabileceğini bulmuştur~\cite{llmlogempirical2026}. Bu analizler tahminler ya da çalıştırmalar düzeyinde çalışır;
+biz ise log hacmini tokenlere dönüştüren bileşeni, yani tokenizer'ı inceliyoruz.
+
+\paragraph{Standart dışı metinlerde tokenizer'lar.}
+Genellikle doğurganlık (kelime başına token) veya token başına karakter olarak ölçülen tokenizer verimliliği diller arasında
+büyük farklılıklar gösterir~\cite{rust2021tokenizer,petrov2023unfairness}. Rakamların ele alınışı BDM tokenizer'ları arasında
+farklılık gösterir (tekil rakamlar ya da üç rakama kadar öbekler) ve aritmetik yeteneği
+etkiler~\cite{singh2024tokenization}. Çalışmamıza en yakın olan ContraLog, log anomali tespiti için 4{.}096 girdili bir BPE
+tokenizer'ı eğitir, HDFS ve BGL üzerinde mesaj başına token sayılarını raporlar ve bir log veri setine göre eğitilmiş
+tokenizer'ların başka bir veri setine zayıf aktarıldığını gözlemler~\cite{contralog2026}. Özel tokenizer'ların komut satırı
+loglarını BERT'inkinden daha iyi sıkıştırdığı da gösterilmiştir~\cite{cmdline2024}. Biz bu gözlemleri tek bir özel
+tokenizer'dan, alan düzeyinde atama ile 16 sistem üzerinde 11 genel amaçlı tokenizer'ın sistematik karşılaştırmasına
+genişletiyoruz.
+
+% =====================================================================
+\section{Yöntem}
+\label{sec:method}
+% =====================================================================
+\subsection{Veri}
+\paragraph{Loglar.} Gerçek (ground-truth) şablonlarla etiketlenmiş~\cite{zhu2019tools} 2{.}000 satırlık örneklerle gelen 16
+Loghub sistemini~\cite{zhu2023loghub} kullanıyoruz: dağıtık sistemler (HDFS, Hadoop, Spark, Zookeeper, OpenStack),
+süper bilgisayarlar (BGL, HPC, Thunderbird), işletim sistemleri (Windows, Linux, Mac), mobil sistemler (Android, HealthApp),
+sunucu uygulamaları (Apache, OpenSSH) ve bağımsız bir uygulama (Proxifier).
+Toplamda 32{.}000 satır. Her satır için yapılandırılmış dosyalardan ham metni, mesajı (\texttt{Content}) ve gerçek şablonu
+(\texttt{EventTemplate}) kullanıyoruz. Bu örnekte BGL anomali etiketi sütunu ham satırın bir parçasıdır; normal satırlar için
+tek bir karakterdir ve olduğu gibi bırakılmıştır.
+
+\paragraph{Düz metin referansı.} İngilizce düz metin olarak WikiText-2'nin~\cite{merity2017wikitext} test bölümünü (2{.}183
+paragraf, 1.22 milyon karakter) kullanıyor, tokenizasyon kalıntılarını (ör. \texttt{@-@}) geri alıyoruz.
+
+\subsection{Tokenizer'lar}
+11 tokenizer'ı inceliyoruz (Tablo~\ref{tab:tokenizers}): \texttt{tiktoken}~\cite{tiktoken} aracılığıyla GPT-4o
+(\texttt{o200k\_base}) ve GPT-4 (\texttt{cl100k\_base}); modern BDM tokenizer'ları olarak Llama~3~\cite{llama3},
+Qwen~2.5~\cite{qwen25}, DeepSeek-V3~\cite{deepseekv3}, Phi-4~\cite{phi4}, Mistral v0.3~\cite{mistral7b} ve
+Gemma~2~\cite{gemma2}; log anomali tespitinde hâlâ yaygın olarak kullanılan kodlayıcı dönemi tokenizer'ları olarak da BERT
+(uncased)~\cite{devlin2019bert}, RoBERTa~\cite{liu2019roberta} ve T5~\cite{raffel2020t5}. HuggingFace hızlı tokenizer'ları
+özel tokenler olmadan kullanılmıştır. Phi-4 \texttt{cl100k\_base} kelime dağarcığını kullanır, Llama~3 ise onu genişletir; bu
+nedenle bu üçü neredeyse aynı davranır ve onları bir tutarlılık kontrolü olarak tutuyoruz.
+
+\subsection{Metrikler}
+$T$ tokene kodlanan $C$ karakterlik bir derlem için \emph{token başına karakter} $C/T$ (yüksek olması daha iyidir),
+\emph{satır başına token} ve \emph{log cezası}
+$\text{CPT}_\text{düz metin}/\text{CPT}_\text{log}$ değerlerini, yani aynı tokenizer için bir log karakterinin bir düz
+metin karakterinden kaç kat daha fazla token tuttuğunu raporluyoruz. Ayrıca bilgi kaybına işaret eden bilinmeyen
+(\texttt{[UNK]}) token oranını ve mesajın ham satır içindeki yeri bulunarak belirlenen, satır başlığına harcanan token
+payını da raporluyoruz.
+
+\subsection{Sözcüksel atama (AS2)}
+Ham bir satırın her karakterini, sıralı düzenli ifadeler kullanarak sekiz sözcüksel sınıftan birine atıyoruz:
+\emph{zaman damgası} (tarihler, saatler, epoch saniyeleri), \emph{ağ} (portlarıyla birlikte IPv4/IPv6 adresleri, MAC
+adresleri, URL'ler, ana bilgisayar adları), \emph{yol} (Unix/Windows yolları), \emph{tanımlayıcı} (UUID'ler, onaltılık
+dizgiler, blok kimlikleri ve rakam içeren diğer alfanümerik dizgiler), \emph{sayı}, \emph{kelime}, \emph{noktalama} ve
+\emph{boşluk}. Her token, her tokenizer'ın döndürdüğü karakter konumları kullanılarak, kapsadığı boşluk dışı karakterlerin
+çoğunluk sınıfına atanır. İlk beş sınıf \emph{değişken} sınıflardır.
+
+\subsection{Ön işleme merdiveni (AS3)}
+Her satırı beş ön işleme düzeyinde kodluyoruz:
+\textbf{L0} ham satır;
+\textbf{L1} yalnızca mesaj (başlık çıkarılmış);
+\textbf{L2} değişken sınıfa ait karakterlerin her maksimal diziminin \texttt{<*>} ile değiştirildiği mesaj (eğitim
+gerektirmeyen, LogLLM tarzı~\cite{guan2024logllm} bir düzenli ifade maskeleyici);
+\textbf{L3} gerçek şablon, yani log ayrıştırmanın ulaşabileceğinin üst sınırını veren \emph{kusursuz (oracle)} bir
+ayrıştırıcı; ve
+\textbf{L4} \emph{pencere tekilleştirme}: $W{=}100$ satırlık ardışık pencereler, kusursuz şablonlar ya da düzenli ifadeyle
+maskelenmiş mesajlar kullanılarak, farklı şablonları ve tekrar sayılarıyla temsil edilir (ör.
+\texttt{37x Receiving block <*> src: <*> dest: <*>}).
+Düzenli ifade maskeleyicinin ne kadar bilgi koruduğunu tahmin etmek için \emph{şablon uyumunu}, yani bitişik yer
+tutucular normalleştirildikten sonra maskelenmiş mesajı gerçek şablonla aynı olan satırların payını raporluyoruz.
+
+\paragraph{Loglara özgü tokenizer'lar.} ContraLog'u~\cite{contralog2026} izleyerek, loglar üzerinde 1k, 4k ve 16k kelime
+dağarcığı boyutlarında bayt düzeyli BPE tokenizer'ları iki ayarda eğitiyoruz: \emph{birini dışarıda bırak} (diğer 15 sistem
+üzerinde eğitilmiş, yani genel bir ``log tokenizer'ı'') ve \emph{alan içi} (hedef sistemin ilk 1{.}000 satırı üzerinde
+eğitilmiş). Tüm tokenizer'lar her sistemin son 1{.}000 satırı üzerinde değerlendirilir.
+
+\subsection{Aşağı yönlü deneme (AS4)}
+Tam BGL logunu~\cite{oliner2007supercomputers} (4.75 milyon satır, \%7.3'ü alarm olarak etiketli) kullanıyor, CPU bütçesi
+içinde kalmak için her 10. satırı alıyoruz (474{.}797 satır, kronolojik sıra korunarak).
+Her satır, token kimliklerinin TF-IDF ağırlıklı bir torbası olarak temsil edilir ve satırların ilk \%80'i üzerinde eğitilip
+son \%20'si üzerinde test edilen, sınıf dengeli lojistik regresyon ile sınıflandırılır.
+Dört genel tokenizer'ı ve 100{.}000 eğitim satırı üzerinde eğitilmiş alan içi 4k BPE'yi üç girdiyle karşılaştırıyoruz:
+etiket sütunu olmadan ham satır, yalnızca mesaj ve düzenli ifadeyle maskelenmiş mesaj.
+BGL çok sayıda tekrarlanan mesaj içerdiğinden, girdisi eğitim bölümünde hiç geçmeyen test satırları (\emph{görülmemiş})
+üzerindeki F1 skorunu da raporluyoruz. Deneme kasıtlı olarak basittir; en iyi doğruluğu değil, anomaliyle ilgili sinyalin
+tokenizasyon ve maskelemeden ne kadarının sağ çıktığını ölçer.
+
+% =====================================================================
+\section{Sonuçlar}
+\label{sec:results}
+% =====================================================================
+\subsection{AS1: Loglarda ve düz metinde token verimliliği}
+\label{sec:rq1}
+
+\begin{table*}[t]
+\centering
+\caption{İngilizce düz metin (WikiText-2) ve 16 sistemden 32{.}000 Loghub satırı üzerinde tokenizer verimliliği.
+\emph{Log penalty} (log cezası): düz metindeki karakter/token değerinin loglardaki karakter/token değerine oranı.
+\emph{Tokens vs.\ o200k}: GPT-4o'ya göre toplam log tokeni. \emph{Var.\ share}: değişken alanlara harcanan log tokenlerinin
+payı (AS2). Log verimliliğine göre sıralanmıştır.}
+\label{tab:tokenizers}
+\small
+\input{tables/tab_tokenizers}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\linewidth]{figures/fig1_prose_vs_logs.pdf}
+\caption{Düz metinde ve loglarda verimlilik (token başına karakter, yüksek olması daha iyidir). Düz metindeki verimlilik
+log verimliliğini neredeyse hiç öngörmez: Gemma~2 düz metinde GPT-4 ile aynı düzeydeyken loglarda GPT-4o'dan \%42 daha
+fazla token gerektirir.}
+\label{fig:prose-vs-logs}
+\end{figure}
+
+Tablo~\ref{tab:tokenizers} ve Şekil~\ref{fig:prose-vs-logs} sonuçları özetlemektedir.
+\textbf{Her tokenizer loglarda düz metne göre belirgin biçimde daha az verimlidir.} Düz metinde tüm tokenizer'lar token
+başına 4.0--4.7 karakter kodlarken, loglarda yalnızca 1.7--2.6 karakter kodlar. Birleşik log cezası $1.74\times$
+(GPT-4/Llama~3/Phi-4) ile $2.45\times$ (Gemma~2) arasında, sistem bazında ise $1.29\times$ ile $3.12\times$ arasında
+değişmektedir (Tablo~\ref{tab:datasets}). Dolayısıyla token başına dört karakter şeklindeki yaygın pratik kural, log token
+sayılarını 1.5--2.3 kat eksik tahmin eder.
+
+\textbf{Düz metindeki verimlilik log verimliliğini öngörmez.} Düz metinde 11 tokenizer birbirinin \%14 yakınındadır;
+loglarda ise fark \%50'dir. Tokenizer'lar üç belirgin gruba ayrılır (Şekil~\ref{fig:prose-vs-logs}). GPT-4o, GPT-4,
+Llama~3, Phi-4 ve DeepSeek-V3 en verimli olanlardır (token başına 2.5--2.6 karakter). Qwen~2.5, Gemma~2 ve Mistral loglarda
+GPT-4o'dan \%38--50 daha fazla token gerektirir; oysa Qwen~2.5 ve Gemma~2 düz metinde GPT-4o'nun \%5 yakınındadır.
+Kodlayıcı dönemi tokenizer'ları ikisinin arasında yer alır.
+Açıklama kelime dağarcığı boyutu değildir: Gemma~2 en büyük kelime dağarcığına (256k) sahiptir ve loglarda en az verimli
+ikinci tokenizer'dır; RoBERTa (50k) ise Gemma~2'den yaklaşık \%25 daha az token gerektirir.
+Bölüm~\ref{sec:rq2}, farkın rakamların ele alınış biçiminden kaynaklandığını göstermektedir.
+
+\textbf{Bağlam kapasitesi.} Satır başına 52.8 token ile (GPT-4o) 8k tokenlik bir bağlam yaklaşık 155 ham log satırı alır;
+Mistral için (satır başına 79.2 token) bu sayı yalnızca 103'tür. Sistemler arasında yedi katlık fark vardır: bir HPC satırı
+22 token, bir OpenStack satırı ise 148 token tutar (Tablo~\ref{tab:datasets}).
+
+\textbf{Bilinmeyen tokenler.} Bayt düzeyli BPE, BERT'in WordPiece'i ve bayt geri dönüşlü SentencePiece verilerimizde hiçbir
+zaman bilinmeyen token üretmez. Ancak T5, \texttt{\{ \} < \textbackslash{} \textasciitilde{}} karakterlerini temsil
+edemez; bunlar \texttt{<unk>} tokenlerine dönüşür ve Windows loglarındaki tüm tokenlerin \%1.9'unu, Android ve Mac'te ise
+\%0.2'sini oluşturur. Süslü parantezler, açılı parantezler ve ters eğik çizgiler loglarda yapı taşıdığından (JSON parçaları,
+Java nesneleri, Windows yolları), bu durum T5 tabanlı log modelleri için sessiz bir bilgi kaybıdır.
+
+\begin{table*}[t]
+\centering
+\caption{Sistem bazında sonuçlar. Üç temsili tokenizer için satır başına token; GPT-4o için log cezası, satır başlığına
+harcanan token payı ve düzenli ifade maskelemenin token tasarrufu (L2'ye karşı L0); düzenli ifade maskeleyicinin şablon
+uyumu.}
+\label{tab:datasets}
+\small
+\input{tables/tab_datasets}
+\end{table*}
+
+\subsection{AS2: Tokenler nereye gidiyor?}
+\label{sec:rq2}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\linewidth]{figures/fig2_class_cost.pdf}
+\caption{Ham log satırlarında sözcüksel sınıfa göre token başına karakter (16 sistem birleştirilmiş). Rakamları bölen
+tokenizer'lar (Qwen~2.5) zaman damgaları ve sayılarda karakter başına bir token harcar.}
+\label{fig:class-cost}
+\end{figure}
+
+\textbf{Token maliyetine değişken alanlar baskındır.} Değişken sınıflar (zaman damgaları, ağ adresleri, yollar,
+tanımlayıcılar, sayılar) ham log satırlarındaki karakterlerin \%44'ünü oluşturur, ancak rakamları öbekleyen ve kodlayıcı
+dönemi tokenizer'larında tokenlerin \%57--62'sini, rakamları bölen tokenizer'larda ise \%69--71'ini alır
+(Tablo~\ref{tab:tokenizers}). Şekil~\ref{fig:class-cost} nedenini göstermektedir: kelimeler düz metne yakın biçimde token
+başına 2.7--4.5 karakterle kodlanırken, değişken sınıflar token başına 1.0--2.4 karakter alır.
+Satır içinde yalnızca başlık (çoğunlukla zaman damgaları, seviyeler ve süreç kimlikleri) ortalamada tüm tokenlerin
+\%51--56'sını, bazı sistemlerde ise \%84'e kadarını oluşturur.
+
+\textbf{BDM tokenizer'ları arasındaki farkı rakam bölme açıklar.} Sayılar ve zaman damgaları için Qwen~2.5, Gemma~2 ve
+Mistral token başına yalnızca 1.0 karaktere, yani tam olarak rakam başına bir tokene ulaşırken, token başına üç rakama kadar
+öbekleme yapan GPT-4o, Llama~3 ve DeepSeek-V3 1.7--2.1'e ulaşır.
+Kelimelerde iki grup eşit derecede verimlidir (GPT-4o ve Qwen~2.5 için token başına 4.5 karakter).
+Rakamları tek tek bölmek aritmetiğe yardımcı olan bilinçli bir tercihtir~\cite{singh2024tokenization}, ancak loglar nadiren
+toplanan sayılarla doludur: epoch zaman damgaları, süreç kimlikleri, portlar, blok kimlikleri ve sayaçlar.
+Düz metinde aritmetiğe hizmet eden bu tasarım tercihi, loglarda yaklaşık \%40 daha fazla tokene mal olur.
+
+\subsection{AS3: Ön işleme ne kadar tasarruf sağlar?}
+\label{sec:rq3}
+
+\begin{table*}[t]
+\centering
+\caption{Ön işleme merdiveni boyunca log satırı başına ortalama token sayısı (16 sistem) ve ham satıra göre tasarruflar.}
+\label{tab:preprocessing}
+\small
+\input{tables/tab_preprocessing}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[t]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig3_preprocessing.pdf}
+\caption{Ön işleme merdiveni boyunca satır başına token.}
+\label{fig:preprocessing}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig4_domain_bpe.pdf}
+\caption{Ayrılmış satırlarda loglara özgü BPE ile genel tokenizer'ların karşılaştırması. Noktalar: sistemler; çubuklar:
+medyanlar.}
+\label{fig:domain-bpe}
+\end{minipage}
+\end{figure}
+
+\textbf{Basit adımlar israfın büyük kısmını geri kazandırır} (Tablo~\ref{tab:preprocessing}, Şekil~\ref{fig:preprocessing}).
+Başlığı atmak (L1) tokenlerin \%54--58'inden tasarruf sağlar. Değişkenleri düzenli ifadelerle maskelemek (L2) toplamda
+\%62--82 tasarruf sağlar. Düzenli ifade maskeleme, \emph{kusursuz} bir ayrıştırıcı (L3) kadar etkilidir: maskelenmiş
+mesajlar satırların yalnızca \%28--99'unda gerçek şablonla örtüşmesine rağmen (Tablo~\ref{tab:datasets}), ikisi arasındaki
+fark her tokenizer için bir yüzde puanından azdır. Token maliyeti açısından kalan uyumsuzluklar (ör. kusursuz ayrıştırıcının
+koruduğu \texttt{uid=0}'ın maskelenmesi ya da kusursuz ayrıştırıcının maskelediği bir kullanıcı adının korunması) birbirini
+götürür.
+100 satırlık pencerelerde şablon tekilleştirme (L4) tokenlerin \%92--96'sını ortadan kaldırarak 100 satırlık bir pencereyi
+yaklaşık 300--500 tokene indirir. Kusursuz şablonlar yerine düzenli ifadeyle maskelenmiş mesajlar kullanıldığında tasarruf
+yalnızca 0.4--0.9 puan daha düşüktür; dolayısıyla eğitilmiş bir ayrıştırıcıya gerek yoktur.
+
+\textbf{Maskeleme rakam bölme cezasını ortadan kaldırır ancak yer tutucu maliyetini ortaya çıkarır.} Maskelemeden sonra
+Qwen~2.5, GPT-4o kadar verimlidir (satır başına 13.5'e karşı 13.7 token); bu da ham loglardaki farkının rakamlardan
+kaynaklandığını doğrular. Sıralama bu kez öteki yöne değişir: kodlayıcı dönemi tokenizer'ları en az verimli hale gelir
+(satır başına 19--24 token); bunun bir nedeni, \texttt{<*>} yer tutucusunun kendisinin bir ya da iki yerine üç (BERT,
+RoBERTa) veya dört (T5) tokene mal olmasıdır. Bu nedenle yer tutucu dizgileri her tokenizer için ayrı seçilmeli ya da özel
+token olarak eklenmelidir.
+
+\textbf{Loglara özgü tokenizer'lar yalnızca alan içinde yardımcı olur} (Şekil~\ref{fig:domain-bpe}). Hedef sistemin
+yalnızca 1{.}000 satırı üzerinde eğitilen alan içi bir BPE, token başına medyan 3.02 karaktere ulaşır; bu, GPT-4o'dan (2.70)
+\%12 daha iyidir ve kelime dağarcığı GPT-4o'nun 200k'sının yaklaşık \%1'i olan 0.5k--3.4k girdide doymaktadır.
+Diğer 15 sistem üzerinde eğitilen genel bir log tokenizer'ı ise her kelime dağarcığı boyutunda GPT-4o'dan daha kötüdür
+(1k, 4k ve 16k için token başına medyan 1.65, 2.12 ve 2.39 karakter). Bu, ContraLog'un log tokenizer'larının veri setleri
+arasında zayıf aktarıldığı gözlemini~\cite{contralog2026} genişletmektedir: ayrılmış sistemlerde bu tokenizer'lar, geniş
+eğitim verileri log formatlarının çeşitliliğini daha iyi kapsayan genel amaçlı BDM tokenizer'larına da yenilir.
+
+\subsection{AS4: Anomali tespitine aşağı yönlü etki}
+\label{sec:rq4}
+
+\begin{table}[t]
+\centering
+\caption{BGL üzerinde aşağı yönlü deneme (token kimliklerinin TF-IDF torbası + lojistik regresyon; kronolojik 80/20
+bölme). \emph{F1 (unseen)}: girdisi eğitim bölümünde geçmeyen test satırları.}
+\label{tab:downstream}
+\small
+\input{tables/tab_downstream}
+\end{table}
+
+Tablo~\ref{tab:downstream} denemenin sonuçlarını vermektedir. Üç gözlem öne çıkmaktadır.
+
+\textbf{Token tasarrufu ölçülebilir bir doğruluk kaybına yol açmaz.} GPT-4o ile düzenli ifadeyle maskelenmiş mesajlar, ham
+satırlar için gereken 67.3 token yerine satır başına 9.4 token gerektirir ($7.2\times$ daha az) ve F1 skoru değişmez (her
+iki durumda da 0.989).
+Eğitim sırasında hiç görülmemiş test girdilerinde F1 tüm ayarlarda 0.984 ile 0.989 arasında kalır.
+Bu dedektör için maskelemenin kaldırdığı parametreler ve başlıklar neredeyse hiç ek anomali sinyali taşımamaktadır.
+
+\textbf{Burada rakam bölme saf bir maliyettir.} Ham satırlarda Qwen~2.5, GPT-4o'dan \%46 daha fazla token gerektirir
+(satır başına 98.4'e karşı 67.3) ve aynı F1 skoruna (0.989) ulaşır. Kodlayıcı dönemi tokenizer'ları ham satırlarda,
+çoğunlukla daha düşük kesinlik nedeniyle (0.998'e karşı 0.970--0.973), 1.2--1.4 F1 puanı kaybeder; ancak başlıklar
+kaldırıldığında bu fark ortadan kalkar.
+
+\textbf{Maskelemeden sonra tokenizer artık önemli değildir.} Maskeleme, 474{.}797 ham girdiyi 791 farklı maskelenmiş mesaja
+indirir. Her genel tokenizer bunları eşit derecede iyi ayırt eder ve dördü de aynı skorları elde eder.
+
+Bu sonuçlar dikkatle okunmalıdır. BGL üzerinde satır düzeyinde anomali tespitinin kolay olduğu bilinmektedir ve tüm ayarlar
+0.976 ile 0.990 arasında F1'e ulaşmaktadır; dolayısıyla deneme, ince bilgi kayıplarını ortaya çıkarmak için çok az alana
+sahiptir. Oturum düzeyinde tespit, diğer veri setleri ya da parametre değerleri üzerinden akıl yürüten BDM tabanlı
+dedektörler gibi daha zor ayarlar, maskelemenin kaldırdıklarına karşı daha duyarlı olabilir.
+
+% =====================================================================
+\section{Tartışma}
+\label{sec:discussion}
+% =====================================================================
+\paragraph{Pratik öneriler.}
+\begin{enumerate}
+  \item \textbf{Log istemlerinin bütçesini düz metin kestirimleriyle yapmayın.} Rakamları öbekleyen tokenizer'lar için
+  token başına yaklaşık 2.5 karakter, rakamları bölenler için 1.7--1.9 karakter kullanın ya da, daha iyisi, hedef
+  tokenizer ile sayın.
+  \item \textbf{Ham loglar için model seçmeden önce tokenizer'ın rakamları nasıl ele aldığını kontrol edin.} Ham loglarda
+  rakamları bölen bir tokenizer yaklaşık \%40 daha fazla tokene mal olur; bu da orantılı olarak daha yüksek API maliyeti ve
+  bağlam başına daha az satır demektir.
+  \item \textbf{İstem göndermeden önce başlıkları çıkarın ve değişkenleri maskeleyin}; görev bunlara ihtiyaç duymadıkça (ör.
+  zamansal akıl yürütme). Düzenli ifade maskeleme, tam bir log ayrıştırıcısının token tasarruflarının esasen tamamını yakalar.
+  \item \textbf{Tekrarlanan şablonları birleştirin.} Pencere düzeyinde tekilleştirme tek başına en büyük tasarruftur (\%90'ın
+  üzerinde) ve BDM'lere log pencerelerinin özetleriyle istem göndermek için doğal bir yöntemdir.
+  \item \textbf{Yer tutucuyu tokenizer'a uygun seçin.} Tek bir token olarak kodlanan bir yer tutucu seçin ya da onu özel bir
+  token olarak kaydedin.
+  \item \textbf{Log tokenizer'ını yalnızca belirli bir sistem için eğitin.} Çok küçük kelime dağarcıklı alan içi BPE genel
+  tokenizer'ları geçer; sistemler arası genel bir log tokenizer'ı ise geçemez.
+\end{enumerate}
+
+\paragraph{Token tasarrufu ve bilgi.} Token tasarrufu sağlayan her adım bilgi kaldırır. Başlıklar zamansal ve topolojik akıl
+yürütme için önemli olan zaman damgalarını ve düğüm kimliklerini taşır; maskelenen parametreler anomali sinyalinin ta
+kendisini (ör. olağandışı bir hata kodu) taşıyor olabilir. Bölüm~\ref{sec:rq4}, bu ödünleşimin tek bir veri setinde tek bir
+dedektör için nasıl sonuçlandığını göstermektedir. Uygulayıcılar ön işleme düzeyini sabit bir adım olarak değil,
+ayarlanabilir bir parametre olarak ele almalıdır.
+
+% =====================================================================
+\section{Geçerliliğe Yönelik Tehditler}
+% =====================================================================
+\textbf{Örneklem büyüklüğü ve temsil gücü.} Standart etiketli alt kümeler olan 2{.}000 satırlık Loghub örneklerini
+kullanıyoruz; ancak bunlar tam logları ya da modern bulut yerlisi (ör. JSON yapılı) logları temsil etmeyebilir.
+\textbf{Sözcüksel sınıflar.} Düzenli ifadelerimiz sezgiseldir; yanlış sınıflandırılan karakterler AS2'deki atamayı kaydırır,
+ancak AS1'deki token sayılarını etkilemez. \textbf{Düz metin referansı.} WikiText ansiklopedik İngilizcedir; başka referans
+derlemler mutlak cezaları değiştirir, ancak loglar üzerindeki tokenizer'lar arası karşılaştırmayı değiştirmez.
+\textbf{Tokenizer sürümleri.} Yazım sırasında herkese açık olan tokenizer dosyalarını kullanıyoruz; Llama~3 ve Gemma~2
+tokenizer'ları resmî sürümlerin erişim kısıtlaması olmayan herkese açık kopyalarından alınmıştır.
+\textbf{Aşağı yönlü deneme.} AS4 tek bir veri seti, bir alt örneklem ve doğrusal bir model kullanır; BDM tabanlı
+dedektörlerin nasıl performans göstereceğini değil, sinyalin tokenizasyon ve maskelemeden sağ çıkıp çıkmadığını gösterir.
+
+% =====================================================================
+\section{Sonuç}
+% =====================================================================
+Yaygın olarak kullanılan 11 tokenizer'ın sistem loglarını nasıl kodladığını ölçtük. Loglar, düz metne göre karakter başına
+kabaca iki kat daha fazla tokene mal olur. Bu tokenlerin çoğu değişken alanlara gider ve bir tokenizer'ın rakamları tek tek
+bölüp bölmemesi log maliyetini yaklaşık \%40 değiştirerek düz metinde gözlenen verimlilik sıralamasını tersine çevirir. Basit
+başlık çıkarma, düzenli ifade maskeleme ve şablon tekilleştirme, eğitilmiş bir ayrıştırıcıya gerek kalmadan tokenlerin
+\%60--96'sını ortadan kaldırır. Bu ölçümlerin, uygulayıcıların BDM tabanlı log analitiğinin maliyetini tahmin etmelerine ve
+araştırmacıların token farkındalıklı log işlem hatları ve tokenizer'lar tasarlamalarına yardımcı olmasını umuyoruz.
+
+\paragraph{Veri ve kod erişilebilirliği.} Tüm kod, ara sonuçlar ve şekiller şu adreste mevcuttur:
+\url{https://github.com/TODO/log-tokenizer-study}.
+
+\paragraph{Yapay zekâ araçlarının kullanımı.} TODO: yapay zekâ asistanlarının nasıl kullanıldığını (ör. kod ve taslak yazımı
+için), yazarların içerikten tamamen sorumlu olduğunu belirten arXiv politikasına uygun biçimde açıklayın.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
