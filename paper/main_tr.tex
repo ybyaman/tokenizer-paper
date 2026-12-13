@@ -50,8 +50,9 @@ gerektirir; dolayısıyla düz metindeki verimlilik sıralamaları loglara taş�
 Ayrıca basit ön işlemenin israfın büyük kısmını geri kazandırdığını gösteriyoruz: satır başlığını atmak ve değişkenleri
 düzenli ifadelerle maskelemek tokenlerin \%62--82'sinden tasarruf sağlar ve bu, kusursuz (oracle) bir log
 ayrıştırıcısıyla aynı sonucu verir; 100 satırlık pencerelerde şablon tekilleştirme ise \%92--96 tasarruf sağlar.
-Loglar üzerinde eğitilen bayt düzeyli BPE tokenizer'ları yalnızca kendi alanlarında yardımcı olur: başka sistemler
-üzerinde eğitildiklerinde genel BDM tokenizer'larından daha az verimlidirler.
+Loglara özgü BPE tokenizer'ları yalnızca kendi alanlarında yardımcı olur: hedef sistem üzerinde, boşluklardan bölmeden
+eğitildiklerinde GPT-4o'dan $2.4\times$ daha az token gerektirirler; ancak başka sistemler üzerinde eğitildiklerinde genel
+BDM tokenizer'larından daha az verimlidirler.
 Son olarak, BGL veri seti üzerindeki bir aşağı yönlü (downstream) deneme, maskelemenin token sayısını $7\times$ azalttığını
 ve anomali tespiti F1 skorunda ölçülebilir bir kayba yol açmadığını, rakamları bölen tokenizer'ların fazladan tokenlerinin ise
 hiçbir fayda sağlamadığını göstermektedir.
@@ -332,8 +333,8 @@ Düz metinde aritmetiğe hizmet eden bu tasarım tercihi, loglarda yaklaşık \%
 \begin{minipage}[t]{0.49\linewidth}
 \centering
 \includegraphics[width=\linewidth]{figures/fig4_domain_bpe.pdf}
-\caption{Ayrılmış satırlarda loglara özgü BPE ile genel tokenizer'ların karşılaştırması. Noktalar: sistemler; çubuklar:
-medyanlar.}
+\caption{Ayrılmış satırlarda loglara özgü BPE ile genel tokenizer'ların karşılaştırması (logaritmik ölçek). Noktalar:
+sistemler; çubuklar: medyanlar; içi boş noktalar: bölmesiz ön bölme.}
 \label{fig:domain-bpe}
 \end{minipage}
 \end{figure}
@@ -356,13 +357,22 @@ kaynaklandığını doğrular. Sıralama bu kez öteki yöne değişir: kodlayı
 RoBERTa) veya dört (T5) tokene mal olmasıdır. Bu nedenle yer tutucu dizgileri her tokenizer için ayrı seçilmeli ya da özel
 token olarak eklenmelidir.
 
-\textbf{Loglara özgü tokenizer'lar yalnızca alan içinde yardımcı olur} (Şekil~\ref{fig:domain-bpe}). Hedef sistemin
-yalnızca 1{.}000 satırı üzerinde eğitilen alan içi bir BPE, token başına medyan 3.02 karaktere ulaşır; bu, GPT-4o'dan (2.70)
-\%12 daha iyidir ve kelime dağarcığı GPT-4o'nun 200k'sının yaklaşık \%1'i olan 0.5k--3.4k girdide doymaktadır.
-Diğer 15 sistem üzerinde eğitilen genel bir log tokenizer'ı ise her kelime dağarcığı boyutunda GPT-4o'dan daha kötüdür
-(1k, 4k ve 16k için token başına medyan 1.65, 2.12 ve 2.39 karakter). Bu, ContraLog'un log tokenizer'larının veri setleri
-arasında zayıf aktarıldığı gözlemini~\cite{contralog2026} genişletmektedir: ayrılmış sistemlerde bu tokenizer'lar, geniş
-eğitim verileri log formatlarının çeşitliliğini daha iyi kapsayan genel amaçlı BDM tokenizer'larına da yenilir.
+\textbf{Loglara özgü tokenizer'lar yalnızca alan içinde yardımcı olur} (Şekil~\ref{fig:domain-bpe}). Standart ön
+bölmeyle, hedef sistemin yalnızca 1{.}000 satırı üzerinde eğitilen alan içi bir BPE token başına medyan 3.02 karaktere
+ulaşır; bu, GPT-4o'dan (2.70) \%12 daha iyidir ve kelime dağarcığı GPT-4o'nun 200k'sının yaklaşık \%1'i olan 0.5k--3.4k
+girdide doymaktadır.
+\textbf{Ön bölme, kelime dağarcığı boyutundan daha önemlidir.} ContraLog'da~\cite{contralog2026} olduğu gibi boşluklardan
+bölünmediğinde birleştirmeler tüm şablon ifadelerini kapsayabilir ve alan içi BPE, en fazla 4k girdiyle token başına medyan
+6.41 karaktere ulaşır (1k ile 5.37). Bu, GPT-4o'nun verimliliğinin $2.4\times$'idir (sistem bazında medyan oran), 16
+sistemin tamamında daha iyidir ve GPT-4o'nun İngilizce düz metindeki verimliliğinden (4.56) bile yüksektir.
+Kazanç, bir sistemin ne kadar tekrarlı olduğuna bağlıdır: BGL'de token başına 3.09 karakterden, mesaj şablonlarının
+tamamının tek bir tokene dönüştüğü Hadoop'ta 21.8 karaktere kadar.
+\textbf{Genel log tokenizer'ları aktarılamaz.} Diğer 15 sistem üzerinde eğitilen genel bir log tokenizer'ı her kelime
+dağarcığı boyutunda GPT-4o'dan daha kötüdür (1k, 4k ve 16k için token başına medyan 1.65, 2.12 ve 2.39 karakter).
+Bölmesiz eğitildiğinde 16k sürümü 2.55'e yükselir ancak yine de GPT-4o'nun gerisinde kalır ve onu 16 sistemin yalnızca
+5'inde geçer. Bu, ContraLog'un log tokenizer'larının veri setleri arasında zayıf aktarıldığı gözlemini~\cite{contralog2026}
+genişletmektedir: ayrılmış sistemlerde bu tokenizer'lar, geniş eğitim verileri log formatlarının çeşitliliğini daha iyi
+kapsayan genel amaçlı BDM tokenizer'larına da yenilir.
 
 \subsection{AS4: Anomali tespitine aşağı yönlü etki}
 \label{sec:rq4}
@@ -415,8 +425,9 @@ dedektörler gibi daha zor ayarlar, maskelemenin kaldırdıklarına karşı daha
   üzerinde) ve BDM'lere log pencerelerinin özetleriyle istem göndermek için doğal bir yöntemdir.
   \item \textbf{Yer tutucuyu tokenizer'a uygun seçin.} Tek bir token olarak kodlanan bir yer tutucu seçin ya da onu özel bir
   token olarak kaydedin.
-  \item \textbf{Log tokenizer'ını yalnızca belirli bir sistem için eğitin.} Çok küçük kelime dağarcıklı alan içi BPE genel
-  tokenizer'ları geçer; sistemler arası genel bir log tokenizer'ı ise geçemez.
+  \item \textbf{Log tokenizer'ını yalnızca belirli bir sistem için eğitin ve boşluklardan bölmeyin.} Çok küçük kelime
+  dağarcıklı ve ön bölmesiz alan içi BPE, GPT-4o'nun tokenlerinin yarısından azını gerektirir; sistemler arası genel bir log
+  tokenizer'ı ise genel tokenizer'ları geçemez.
 \end{enumerate}
 
 \paragraph{Token tasarrufu ve bilgi.} Token tasarrufu sağlayan her adım bilgi kaldırır. Başlıklar zamansal ve topolojik akıl
@@ -433,6 +444,10 @@ kullanıyoruz; ancak bunlar tam logları ya da modern bulut yerlisi (ör. JSON y
 \textbf{Sözcüksel sınıflar.} Düzenli ifadelerimiz sezgiseldir; yanlış sınıflandırılan karakterler AS2'deki atamayı kaydırır,
 ancak AS1'deki token sayılarını etkilemez. \textbf{Düz metin referansı.} WikiText ansiklopedik İngilizcedir; başka referans
 derlemler mutlak cezaları değiştirir, ancak loglar üzerindeki tokenizer'lar arası karşılaştırmayı değiştirmez.
+\textbf{Alan içi tokenizer'lar.} Her 2{.}000 satırlık Loghub örneği kısa bir dönemi kapsadığından, alan içi BPE'nin eğitim
+ve test satırları birbirine yakın zaman pencerelerinden gelir; üretim ortamındaki şablon kaymasında avantajı muhtemelen daha
+küçüktür. Çok uzun tokenler ayrıca her tokenin bütün bir ifade taşımasına yol açar; bu, bir modelin onlardan ne
+öğrenebileceğini etkileyebilir; biz yalnızca verimliliği ölçüyoruz.
 \textbf{Tokenizer sürümleri.} Yazım sırasında herkese açık olan tokenizer dosyalarını kullanıyoruz; Llama~3 ve Gemma~2
 tokenizer'ları resmî sürümlerin erişim kısıtlaması olmayan herkese açık kopyalarından alınmıştır.
 \textbf{Aşağı yönlü deneme.} AS4 tek bir veri seti, bir alt örneklem ve doğrusal bir model kullanır; BDM tabanlı

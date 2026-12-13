@@ -113,26 +113,31 @@ def fig_preprocessing():
 
 def fig_domain_bpe():
     d = pd.read_csv(RES / "rq3b_domain_bpe.csv")
-    order = ["LOO-log BPE 1k", "LOO-log BPE 4k", "LOO-log BPE 16k", "Qwen 2.5", "BERT (uncased)",
-             "GPT-4o (o200k)", "in-domain BPE 1k", "in-domain BPE 4k"]
+    order = ["LOO-log BPE 4k", "LOO-log BPE 16k", "LOO-log BPE 16k no-split", "Qwen 2.5", "BERT (uncased)",
+             "GPT-4o (o200k)", "in-domain BPE 4k", "in-domain BPE 1k no-split", "in-domain BPE 4k no-split"]
+    short = ["LOO-log 4k", "LOO-log 16k", "LOO-log 16k, no-split", "Qwen 2.5", "BERT", "GPT-4o",
+             "in-domain \u22644k", "in-domain 1k, no-split", "in-domain \u22644k, no-split"]
     col = {"LOO-log BPE": ORANGE, "general LLM": BLUE, "in-domain BPE": AQUA}
-    fig, ax = plt.subplots(figsize=(3.4, 2.4))
+    fig, ax = plt.subplots(figsize=(3.4, 2.6))
     for i, t in enumerate(order):
         s = d[d.tokenizer == t]
         c = col[s.kind.iloc[0]]
+        ns = t.endswith("no-split")
         ax.scatter(np.full(len(s), i) + np.random.default_rng(i).uniform(-0.15, 0.15, len(s)),
-                   s.chars_per_token, s=9, color=c, alpha=0.45, linewidth=0)
+                   s.chars_per_token, s=10, linewidth=0.9 if ns else 0, alpha=0.8 if ns else 0.45,
+                   facecolor="white" if ns else c, edgecolor=c)
         ax.plot([i - 0.3, i + 0.3], [s.chars_per_token.median()] * 2, color=INK, lw=2)
-    short = ["LOO-log 1k", "LOO-log 4k", "LOO-log 16k", "Qwen 2.5", "BERT", "GPT-4o",
-             "in-domain 1k", "in-domain \u22644k"]
-    ax.set_xticks(range(len(order)), short, rotation=35, ha="right", rotation_mode="anchor", fontsize=6.5)
-    ax.set_ylabel("characters per token (held-out lines)")
+    ax.set_yscale("log")
+    ax.set_yticks([1.5, 2, 3, 5, 10, 20], ["1.5", "2", "3", "5", "10", "20"])
+    ax.minorticks_off()
+    ax.set_xticks(range(len(order)), short, rotation=35, ha="right", rotation_mode="anchor", fontsize=6.3)
+    ax.set_ylabel("characters per token (held-out lines, log scale)")
     for k, c in col.items():
         ax.scatter([], [], color=c, label=k, s=12)
-    ax.legend(fontsize=6.3, loc="upper left")
+    ax.scatter([], [], facecolor="white", edgecolor=INK2, label="no-split pre-tokenisation", s=12, linewidth=0.9)
+    ax.legend(fontsize=6, loc="upper left")
     ax.grid(axis="x", visible=False)
     save(fig, "fig4_domain_bpe")
-
 
 if __name__ == "__main__":
     fig_prose_vs_logs()

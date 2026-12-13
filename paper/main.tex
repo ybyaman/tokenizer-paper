@@ -43,8 +43,9 @@ prose do not carry over to logs.
 We further show that simple pre-processing recovers most of the waste: dropping the line header and
 masking variables with regular expressions saves 62--82\% of tokens, matching an oracle log parser, and
 template de-duplication within 100-line windows saves 92--96\%.
-Byte-level BPE tokenizers trained on logs help only in-domain: trained on other systems, they are less
-efficient than general LLM tokenizers.
+Log-specific BPE tokenizers help only in-domain: trained on the target system without splitting at spaces,
+they need $2.4\times$ fewer tokens than GPT-4o, but trained on other systems they are less efficient than
+general LLM tokenizers.
 Finally, a downstream probe on the BGL dataset shows that masking reduces tokens $7\times$ with no
 measurable loss in anomaly-detection F1, while the extra tokens of digit-splitting tokenizers bring no benefit.
 We release code and per-system results to support token-aware design of LLM-based log analytics.
@@ -319,7 +320,8 @@ The design choice that serves arithmetic in prose costs about 40\% more tokens o
 \begin{minipage}[t]{0.49\linewidth}
 \centering
 \includegraphics[width=\linewidth]{figures/fig4_domain_bpe.pdf}
-\caption{Log-specific BPE vs.\ general tokenizers on held-out lines. Dots: systems; bars: medians.}
+\caption{Log-specific BPE vs.\ general tokenizers on held-out lines (log scale). Dots: systems; bars: medians;
+hollow dots: no-split pre-tokenization.}
 \label{fig:domain-bpe}
 \end{minipage}
 \end{figure}
@@ -340,13 +342,22 @@ digits. The ranking now changes the other way: encoder-era tokenizers become the
 partly because the placeholder \texttt{<*>} itself costs three (BERT, RoBERTa) or four (T5) tokens
 instead of one or two. Placeholder strings should therefore be chosen per tokenizer, or added as special tokens.
 
-\textbf{Log-specific tokenizers help only in-domain} (Figure~\ref{fig:domain-bpe}). An in-domain BPE trained on just
-1{,}000 lines of the target system reaches a median of 3.02 characters per token, 12\% better than GPT-4o (2.70),
-with a vocabulary that saturates at 0.5k--3.4k entries, roughly 1\% of GPT-4o's 200k.
-A generic log tokenizer trained on the 15 other systems is worse than GPT-4o at every vocabulary size
-(median 1.65, 2.12 and 2.39 chars/token for 1k, 4k and 16k). This extends ContraLog's observation that log
-tokenizers transfer poorly across datasets~\cite{contralog2026}: on held-out systems, they also lose to
-general-purpose LLM tokenizers, whose broad training data covers more of the variety of log formats.
+\textbf{Log-specific tokenizers help only in-domain} (Figure~\ref{fig:domain-bpe}). With standard
+pre-tokenization, an in-domain BPE trained on just 1{,}000 lines of the target system reaches a median of
+3.02 characters per token, 12\% better than GPT-4o (2.70), with a vocabulary that saturates at 0.5k--3.4k
+entries, roughly 1\% of GPT-4o's 200k.
+\textbf{Pre-tokenization matters more than vocabulary size.} Without splitting at spaces, as in
+ContraLog~\cite{contralog2026}, merges can span whole template phrases, and the in-domain BPE reaches a median of
+6.41 characters per token with at most 4k entries (5.37 with 1k). This is $2.4\times$ the efficiency of GPT-4o
+(median per-system ratio), better on all 16 systems, and higher even than GPT-4o's efficiency on English prose (4.56).
+The gain depends on how repetitive a system is: from 3.09 characters per token on BGL to 21.8 on Hadoop, where
+entire message templates become single tokens.
+\textbf{Generic log tokenizers do not transfer.} A generic log tokenizer trained on the 15 other systems is worse
+than GPT-4o at every vocabulary size (median 1.65, 2.12 and 2.39 chars/token for 1k, 4k and 16k). Without
+splitting, the 16k variant improves to 2.55 but still trails GPT-4o, which it beats on only 5 of 16 systems.
+This extends ContraLog's observation that log tokenizers transfer poorly across datasets~\cite{contralog2026}:
+on held-out systems, they also lose to general-purpose LLM tokenizers, whose broad training data covers more of
+the variety of log formats.
 
 \subsection{RQ4: Downstream effect on anomaly detection}
 \label{sec:rq4}
@@ -395,8 +406,9 @@ parameter values, may be more sensitive to what masking removes.
   (over 90\%) and is a natural fit for prompting LLMs with summaries of log windows.
   \item \textbf{Match the placeholder to the tokenizer.} Choose a placeholder that encodes as a single token,
   or register it as a special token.
-  \item \textbf{Train a log tokenizer only for a specific system.} In-domain BPE with a tiny vocabulary beats
-  general tokenizers; a generic cross-system log tokenizer does not.
+  \item \textbf{Train a log tokenizer only for a specific system, and do not split at spaces.} In-domain BPE with a
+  tiny vocabulary and no pre-tokenization needs less than half the tokens of GPT-4o; a generic cross-system log
+  tokenizer does not beat general tokenizers.
 \end{enumerate}
 
 \paragraph{Token savings vs.\ information.} Every token-saving step removes information. Headers carry
@@ -412,6 +424,9 @@ annotated subsets but may not represent full logs or modern cloud-native (e.g.\ 
 \textbf{Lexical classes.} Our regular expressions are heuristic; misclassified characters shift the attribution in
 RQ2 but do not affect token counts in RQ1. \textbf{Prose reference.} WikiText is encyclopaedic English; other reference
 corpora would change absolute penalties, but not the comparison across tokenizers on logs.
+\textbf{In-domain tokenizers.} Each 2{,}000-line Loghub sample covers a short period, so training and test lines of the
+in-domain BPE come from nearby time windows; under template drift in production, its advantage is likely smaller. Very long
+tokens also make each token carry a whole phrase, which may affect what a model can learn from them; we measure only efficiency.
 \textbf{Tokenizer versions.} We use public tokenizer files at the time of writing; Llama~3 and Gemma~2 tokenizers were
 obtained from ungated public mirrors of the official releases.
 \textbf{Downstream probe.} RQ4 uses a single dataset, a subsample and a linear model; it shows whether signal survives
