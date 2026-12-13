@@ -1,0 +1,15 @@
+Title:
+Logs Are Not Prose: An Empirical Study of LLM Tokenizer Efficiency on System Logs
+
+Authors:
+Yusuf Buğra Yaman
+
+Abstract:
+Large language models (LLMs) are increasingly used for log parsing and log-based anomaly detection, yet their tokenizers were trained on natural-language text, not on machine-generated logs full of timestamps, IP addresses, hexadecimal identifiers and file paths. Because LLM cost, latency and context capacity all scale with the number of tokens, how efficiently a tokenizer encodes logs is a practical concern. We present a systematic measurement of 11 widely used tokenizers (GPT-4o, GPT-4, Llama 3, Qwen 2.5, DeepSeek-V3, Phi-4, Mistral, Gemma 2, BERT, RoBERTa and T5) on 32,000 log lines from 16 systems in the Loghub benchmark, contrasted with English prose. We find that (i) logs cost 1.7-2.5x more tokens per character than prose, and up to 3.1x for individual systems; (ii) variable fields such as timestamps, numbers and identifiers make up 44% of characters but 57-71% of tokens; (iii) a single design decision, whether digits are split individually, explains most of the differences between modern LLM tokenizers. Tokenizers that split digits (Qwen 2.5, Gemma 2, Mistral) need 38-50% more tokens on logs than GPT-4o while being within 14% on prose, so efficiency rankings on prose do not carry over to logs. We further show that simple pre-processing recovers most of the waste: dropping the line header and masking variables with regular expressions saves 62-82% of tokens, matching an oracle log parser, and template de-duplication within 100-line windows saves 92-96%. Log-specific BPE tokenizers help only in-domain: trained on the target system without splitting at spaces, they need 2.4x fewer tokens than GPT-4o, but trained on other systems they are less efficient than general LLM tokenizers. Finally, a downstream probe on the BGL dataset shows that masking reduces tokens 7x with no measurable loss in anomaly-detection F1, while the extra tokens of digit-splitting tokenizers bring no benefit. We release code and per-system results to support token-aware design of LLM-based log analytics.
+
+Comments:
+11 pages, 4 figures, 4 tables. Code and data: https://github.com/ybyaman/tokenizer-paper
+
+Primary category (suggested): cs.SE
+Cross-lists (suggested): cs.CL, cs.LG
+License (suggested): CC BY 4.0
