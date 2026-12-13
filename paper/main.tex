@@ -1,0 +1,429 @@
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+
+\newcommand{\RQ}[1]{\textbf{RQ#1}}
+
+\title{Logs Are Not Prose: An Empirical Study of\\LLM Tokenizer Efficiency on System Logs}
+\author{%
+  Author Name\\
+  Department, University\\
+  \texttt{email@university.edu}
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Large language models (LLMs) are increasingly used for log parsing and log-based anomaly detection,
+yet their tokenizers were trained on natural-language text, not on machine-generated logs full of
+timestamps, IP addresses, hexadecimal identifiers and file paths.
+Because LLM cost, latency and context capacity all scale with the number of tokens, how efficiently a tokenizer
+encodes logs is a practical concern.
+We present a systematic measurement of 11 widely used tokenizers (GPT-4o, GPT-4, Llama~3, Qwen~2.5,
+DeepSeek-V3, Phi-4, Mistral, Gemma~2, BERT, RoBERTa and T5) on 32{,}000 log lines from 16 systems
+in the Loghub benchmark, contrasted with English prose.
+We find that (i)~logs cost $1.7$--$2.5\times$ more tokens per character than prose, and up to $3.1\times$ for
+individual systems; (ii)~variable fields such as timestamps, numbers and identifiers make up 44\% of characters but
+57--71\% of tokens; (iii)~a single design decision, whether digits are split individually, explains most of
+the differences between modern LLM tokenizers. Tokenizers that split digits (Qwen~2.5, Gemma~2, Mistral) need
+38--50\% more tokens on logs than GPT-4o while being within 14\% on prose, so efficiency rankings on
+prose do not carry over to logs.
+We further show that simple pre-processing recovers most of the waste: dropping the line header and
+masking variables with regular expressions saves 62--82\% of tokens, matching an oracle log parser, and
+template de-duplication within 100-line windows saves 92--96\%.
+Byte-level BPE tokenizers trained on logs help only in-domain: trained on other systems, they are less
+efficient than general LLM tokenizers.
+Finally, a downstream probe on the BGL dataset shows that masking reduces tokens $7\times$ with no
+measurable loss in anomaly-detection F1, while the extra tokens of digit-splitting tokenizers bring no benefit.
+We release code and per-system results to support token-aware design of LLM-based log analytics.
+\end{abstract}
+
+% =====================================================================
+\section{Introduction}
+% =====================================================================
+System logs are the primary source of information for monitoring, troubleshooting and
+anomaly detection in software systems, and log analytics is a core task of AIOps.
+After a decade of task-specific deep learning models such as DeepLog~\cite{du2017deeplog} and
+LogBERT~\cite{guo2021logbert}, recent work increasingly applies pre-trained language models and LLMs to
+log parsing and anomaly detection~\cite{guan2024logllm,llm4log2026,llmlogbench2026}.
+These models never see characters; they see \emph{tokens} produced by a subword tokenizer
+(BPE~\cite{sennrich2016bpe}, WordPiece~\cite{devlin2019bert} or Unigram~\cite{kudo2018unigram}) whose
+vocabulary was learned from web text, code and books.
+
+The number of tokens a log line turns into matters in three ways. Monetary cost and latency of LLM
+inference scale with tokens; recent studies report LLM-based detection costs of hundreds to
+thousands of dollars per evaluation run~\cite{fame2026,llmlogbench2026}. Context windows are measured
+in tokens, so token efficiency determines how many log lines fit into a prompt or a model's
+input window (e.g., 512 tokens for BERT-style models~\cite{lee2021lanobert}). Finally, the way a tokenizer
+fragments identifiers, numbers and addresses shapes what a model can learn from them.
+
+For natural languages, tokenizer efficiency is well studied: tokenizers can need several times more
+tokens for some languages than for English~\cite{petrov2023unfairness,rust2021tokenizer}. For logs, practitioners
+rely on heuristics such as ``4 characters per token'' and on ad-hoc compression tools, while the research
+literature reports token counts only incidentally, e.g.\ for a custom tokenizer inside a
+detection model~\cite{contralog2026}. To our knowledge, no study systematically compares the tokenizers of
+current LLMs on logs, attributes their cost to log field types, or quantifies how much standard
+pre-processing recovers.
+
+We address this gap with four research questions:
+\begin{itemize}
+  \item[\RQ{1}] How efficiently do off-the-shelf LLM tokenizers encode system logs, compared with prose?
+  \item[\RQ{2}] Which lexical field types (timestamps, numbers, identifiers, \dots) consume the tokens?
+  \item[\RQ{3}] How many tokens do standard pre-processing steps save, and do log-specific tokenizers help?
+  \item[\RQ{4}] Do tokenizer choice and token-saving pre-processing change what a downstream anomaly detector can learn?
+\end{itemize}
+
+\paragraph{Contributions.}
+(1)~A measurement of 11 tokenizers on 16 Loghub systems with a prose reference (\S\ref{sec:rq1}).
+(2)~A character-level attribution method that assigns every token to a lexical field type,
+showing that variable fields, and digits in particular, dominate token cost (\S\ref{sec:rq2}).
+(3)~Identification of digit splitting as the main source of differences between modern LLM tokenizers
+on logs, which reverses prose-based efficiency rankings (\S\ref{sec:rq1}--\ref{sec:rq2}).
+(4)~A quantification of token savings along a pre-processing ladder, from raw lines to
+template de-duplication, including log-specific BPE tokenizers (\S\ref{sec:rq3}).
+(5)~A downstream probe on BGL (\S\ref{sec:rq4}) and practical recommendations (\S\ref{sec:discussion}).
+All code and results are publicly released.
+
+% =====================================================================
+\section{Background and Related Work}
+\label{sec:related}
+% =====================================================================
+\paragraph{Log analytics with language models.}
+Logs are semi-structured: a \emph{header} (timestamp, level, component, process id) followed by a
+free-text \emph{message} generated from a logging statement, i.e.\ a constant \emph{template} with
+variable \emph{parameters}. Classic pipelines first parse messages into templates, e.g.\ with
+Drain~\cite{he2017drain}, and then model template sequences~\cite{du2017deeplog,le2022howfar}.
+Parser errors propagate downstream, which motivated parser-free approaches that feed lightly
+pre-processed messages to BERT-style encoders~\cite{le2021neurallog,lee2021lanobert}. NeuralLog removes
+non-alphabetic tokens~\cite{le2021neurallog}; LAnoBERT applies minimal regular-expression
+pre-processing~\cite{lee2021lanobert}; LogLLM replaces variables such as IP addresses, hexadecimal
+identifiers and numbers with a placeholder and reports that this outperforms log parsers~\cite{guan2024logllm}.
+These works motivate pre-processing by accuracy; we quantify its effect on token counts.
+
+\paragraph{Cost of LLM-based log analysis.}
+Benchmarks of LLM-based anomaly detection report per-prediction API costs~\cite{llmlogbench2026}, and
+FAME estimates in-context LLM inference costs that scale linearly with log volume~\cite{fame2026}.
+An empirical study finds that models with similar accuracy can differ markedly in
+computational cost~\cite{llmlogempirical2026}. These analyses work at the level of predictions or runs;
+we examine the tokenizer, the component that turns log volume into tokens.
+
+\paragraph{Tokenizers on non-standard text.}
+Tokenizer efficiency, often measured as fertility (tokens per word) or characters per token, varies widely
+across languages~\cite{rust2021tokenizer,petrov2023unfairness}. Digit handling differs between LLM
+tokenizers (individual digits vs.\ chunks of up to three digits) and affects arithmetic
+ability~\cite{singh2024tokenization}. Closest to our work, ContraLog fits a 4{,}096-entry BPE tokenizer for log
+anomaly detection, reports tokens per message on HDFS and BGL, and observes that tokenizers fitted to one log
+dataset transfer poorly to another~\cite{contralog2026}. Custom tokenizers have also been shown to compress
+command-line logs better than BERT's~\cite{cmdline2024}. We extend these observations from one custom tokenizer
+to a systematic comparison of 11 general-purpose tokenizers on 16 systems, with field-level attribution.
+
+% =====================================================================
+\section{Methodology}
+\label{sec:method}
+% =====================================================================
+\subsection{Data}
+\paragraph{Logs.} We use the 16 Loghub systems~\cite{zhu2023loghub} that come with 2{,}000-line samples
+annotated with ground-truth templates~\cite{zhu2019tools}: distributed systems (HDFS, Hadoop, Spark, Zookeeper,
+OpenStack), supercomputers (BGL, HPC, Thunderbird), operating systems (Windows, Linux, Mac), mobile systems
+(Android, HealthApp), server applications (Apache, OpenSSH) and a standalone application (Proxifier).
+In total, 32{,}000 lines. For each line we use the raw text, the message (\texttt{Content}) and the
+ground-truth template (\texttt{EventTemplate}) from the structured files. The BGL anomaly label column is part of the
+raw line in this sample; it is a single character for normal lines and is kept as-is.
+
+\paragraph{Prose reference.} We use the test split of WikiText-2~\cite{merity2017wikitext} (2{,}183
+paragraphs, 1.22M characters) as English prose, reverting its tokenization artifacts (e.g.\ \texttt{@-@}).
+
+\subsection{Tokenizers}
+We study 11 tokenizers (Table~\ref{tab:tokenizers}): GPT-4o (\texttt{o200k\_base}) and GPT-4
+(\texttt{cl100k\_base}) via \texttt{tiktoken}~\cite{tiktoken}; Llama~3~\cite{llama3}, Qwen~2.5~\cite{qwen25},
+DeepSeek-V3~\cite{deepseekv3}, Phi-4~\cite{phi4}, Mistral v0.3~\cite{mistral7b} and Gemma~2~\cite{gemma2} as modern
+LLM tokenizers; and BERT (uncased)~\cite{devlin2019bert}, RoBERTa~\cite{liu2019roberta} and T5~\cite{raffel2020t5} as
+encoder-era tokenizers still widely used in log anomaly detection. HuggingFace fast tokenizers are used
+without special tokens. Phi-4 uses the \texttt{cl100k\_base} vocabulary, and Llama~3 extends it, so these three
+behave almost identically; we keep them as a sanity check.
+
+\subsection{Metrics}
+For a corpus with $C$ characters encoded into $T$ tokens we report \emph{characters per token} $C/T$
+(higher is better), \emph{tokens per line}, and the \emph{log penalty}
+$\text{CPT}_\text{prose}/\text{CPT}_\text{logs}$, i.e.\ how many times more tokens a character of log
+costs than a character of prose for the same tokenizer. We also report the rate of unknown (\texttt{[UNK]})
+tokens, which signals information loss, and the share of tokens spent on the line header, identified
+by locating the message inside the raw line.
+
+\subsection{Lexical attribution (RQ2)}
+We assign every character of a raw line to one of eight lexical classes using ordered regular
+expressions: \emph{timestamp} (dates, times, epoch seconds), \emph{network} (IPv4/IPv6 addresses with
+ports, MAC addresses, URLs, host names), \emph{path} (Unix/Windows paths), \emph{identifier} (UUIDs, hex
+strings, block ids and other alphanumeric strings containing digits), \emph{number}, \emph{word},
+\emph{punct} and \emph{space}. Each token is attributed to the majority class of the non-space
+characters it covers, using the character offsets returned by each tokenizer. The first five classes are
+\emph{variable} classes.
+
+\subsection{Pre-processing ladder (RQ3)}
+We encode each line at five levels of pre-processing:
+\textbf{L0} the raw line;
+\textbf{L1} the message only (header removed);
+\textbf{L2} the message with every maximal span of variable-class characters replaced by \texttt{<*>}
+(a LogLLM-style~\cite{guan2024logllm} regex masker that needs no training);
+\textbf{L3} the ground-truth template, an \emph{oracle} parser that upper-bounds what log parsing can achieve; and
+\textbf{L4} \emph{window de-duplication}: consecutive windows of $W{=}100$ lines are represented by their
+distinct templates with occurrence counts (e.g.\ \texttt{37x Receiving block <*> src: <*> dest: <*>}),
+using either oracle templates or the regex-masked messages.
+To estimate how much information the regex masker keeps, we report its \emph{template agreement}: the share
+of lines whose masked message equals the ground-truth template after normalising adjacent placeholders.
+
+\paragraph{Log-specific tokenizers.} Following ContraLog~\cite{contralog2026}, we train byte-level BPE
+tokenizers on logs with vocabulary sizes of 1k, 4k and 16k, in two settings: \emph{leave-one-out}
+(trained on the 15 other systems, i.e.\ a generic ``log tokenizer'') and \emph{in-domain} (trained on the
+first 1{,}000 lines of the target system). All tokenizers are evaluated on the last 1{,}000 lines of each system.
+
+\subsection{Downstream probe (RQ4)}
+We use the full BGL log~\cite{oliner2007supercomputers} (4.75M lines, 7.3\% labelled as alerts),
+keeping every 10th line to stay within a CPU budget (474{,}797 lines, chronological order preserved).
+Each line is represented as a TF-IDF-weighted bag of token ids and classified by class-balanced logistic
+regression, trained on the first 80\% of lines and tested on the last 20\%.
+We compare four general tokenizers and an in-domain 4k BPE trained on 100{,}000 training lines, with three
+inputs: the raw line without the label column, the message only, and the regex-masked message.
+Because BGL contains many repeated messages, we also report F1 on test lines whose input never occurs in the
+training split (\emph{unseen}). The probe is deliberately simple; it measures how much anomaly-relevant
+signal survives tokenization and masking, not state-of-the-art accuracy.
+
+% =====================================================================
+\section{Results}
+\label{sec:results}
+% =====================================================================
+\subsection{RQ1: Token efficiency on logs vs.\ prose}
+\label{sec:rq1}
+
+\begin{table*}[t]
+\centering
+\caption{Tokenizer efficiency on English prose (WikiText-2) and on 32{,}000 Loghub lines from 16 systems.
+\emph{Log penalty}: prose chars/token divided by log chars/token. \emph{Tokens vs.\ o200k}: total log tokens
+relative to GPT-4o. \emph{Var.\ share}: share of log tokens spent on variable fields (RQ2).
+Sorted by log efficiency.}
+\label{tab:tokenizers}
+\small
+\input{tables/tab_tokenizers}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\linewidth]{figures/fig1_prose_vs_logs.pdf}
+\caption{Efficiency on prose vs.\ logs (characters per token, higher is better). Prose efficiency barely
+predicts log efficiency: Gemma~2 matches GPT-4 on prose but needs 42\% more tokens than GPT-4o on logs.}
+\label{fig:prose-vs-logs}
+\end{figure}
+
+Table~\ref{tab:tokenizers} and Figure~\ref{fig:prose-vs-logs} summarise the results.
+\textbf{Every tokenizer is markedly less efficient on logs than on prose.} On prose, all tokenizers encode
+4.0--4.7 characters per token; on logs only 1.7--2.6. The pooled log penalty ranges from
+$1.74\times$ (GPT-4/Llama~3/Phi-4) to $2.45\times$ (Gemma~2), and per system from $1.29\times$ to
+$3.12\times$ (Table~\ref{tab:datasets}). The common rule of thumb of four characters per token therefore
+underestimates log token counts by a factor of 1.5--2.3.
+
+\textbf{Prose efficiency does not predict log efficiency.} On prose the 11 tokenizers are within
+14\% of each other; on logs the spread is 50\%. The tokenizers split into three clear groups
+(Figure~\ref{fig:prose-vs-logs}). GPT-4o, GPT-4, Llama~3, Phi-4 and DeepSeek-V3 are the most efficient
+(2.5--2.6 chars/token). Qwen~2.5, Gemma~2 and Mistral need 38--50\% more tokens than GPT-4o on logs,
+although Qwen~2.5 and Gemma~2 are within 5\% of GPT-4o on prose. Encoder-era tokenizers sit in between.
+Vocabulary size is not the explanation: Gemma~2 has the largest vocabulary (256k) and is the second least
+efficient on logs, whereas RoBERTa (50k) needs about 25\% fewer tokens than Gemma~2.
+Section~\ref{sec:rq2} shows that the difference comes from how digits are handled.
+
+\textbf{Context capacity.} At 52.8 tokens per line (GPT-4o), an 8k-token context holds about 155 raw log lines;
+for Mistral (79.2 tokens per line) only 103. Systems differ by a factor of seven: an HPC line takes 22 tokens,
+an OpenStack line 148 (Table~\ref{tab:datasets}).
+
+\textbf{Unknown tokens.} Byte-level BPE, BERT's WordPiece and SentencePiece with byte fallback never
+produce unknown tokens on our data. T5, however, cannot represent the characters
+\texttt{\{ \} < \textbackslash{} \textasciitilde{}}; they become \texttt{<unk>} tokens, 1.9\% of all tokens on
+Windows logs and 0.2\% on Android and Mac. Since braces, angle brackets and backslashes carry structure in logs
+(JSON fragments, Java objects, Windows paths), this is a silent information loss for T5-based log models.
+
+\begin{table*}[t]
+\centering
+\caption{Per-system results. Tokens per line for three representative tokenizers; log penalty, share of tokens
+spent on the line header, and token saving of regex masking (L2 vs.\ L0) for GPT-4o; template agreement of the regex masker.}
+\label{tab:datasets}
+\small
+\input{tables/tab_datasets}
+\end{table*}
+
+\subsection{RQ2: Where do the tokens go?}
+\label{sec:rq2}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\linewidth]{figures/fig2_class_cost.pdf}
+\caption{Characters per token by lexical class on raw log lines (pooled over 16 systems). Digit-splitting
+tokenizers (Qwen~2.5) spend one token per character on timestamps and numbers.}
+\label{fig:class-cost}
+\end{figure}
+
+\textbf{Variable fields dominate token cost.} Variable classes (timestamps, network addresses, paths,
+identifiers, numbers) make up 44\% of the characters of raw log lines but receive 57--62\% of the tokens for
+digit-grouping and encoder-era tokenizers and 69--71\% for digit-splitting tokenizers
+(Table~\ref{tab:tokenizers}). Figure~\ref{fig:class-cost} shows why: words are encoded at 2.7--4.5
+characters per token, close to prose, whereas variable classes get 1.0--2.4 characters per token.
+Within the line, the header alone (mostly timestamps, levels and process ids) accounts for 51--56\% of all
+tokens on average, and for up to 84\% on some systems.
+
+\textbf{Digit splitting explains the gap between LLM tokenizers.} For numbers and timestamps, Qwen~2.5,
+Gemma~2 and Mistral reach only 1.0 characters per token, i.e.\ exactly one token per digit, while
+GPT-4o, Llama~3 and DeepSeek-V3, which group up to three digits per token, reach 1.7--2.1.
+For words the two groups are equally efficient (4.5 chars/token for GPT-4o and Qwen~2.5).
+Splitting digits individually is a deliberate choice that helps arithmetic~\cite{singh2024tokenization},
+but logs are full of numbers that are rarely added up: epoch timestamps, process ids, ports, block ids and counters.
+The design choice that serves arithmetic in prose costs about 40\% more tokens on logs.
+
+\subsection{RQ3: How much does pre-processing save?}
+\label{sec:rq3}
+
+\begin{table*}[t]
+\centering
+\caption{Mean tokens per log line along the pre-processing ladder (16 systems), with savings relative to the raw line.}
+\label{tab:preprocessing}
+\small
+\input{tables/tab_preprocessing}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[t]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig3_preprocessing.pdf}
+\caption{Tokens per line along the pre-processing ladder.}
+\label{fig:preprocessing}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig4_domain_bpe.pdf}
+\caption{Log-specific BPE vs.\ general tokenizers on held-out lines. Dots: systems; bars: medians.}
+\label{fig:domain-bpe}
+\end{minipage}
+\end{figure}
+
+\textbf{Simple steps recover most of the waste} (Table~\ref{tab:preprocessing}, Figure~\ref{fig:preprocessing}).
+Dropping the header (L1) saves 54--58\% of tokens. Masking variables with regular expressions (L2) saves
+62--82\% in total. Regex masking is as effective as an \emph{oracle} parser (L3): the two differ by less
+than one percentage point for every tokenizer, although the masked messages match the ground-truth template
+for only 28--99\% of lines (Table~\ref{tab:datasets}). For token cost, the remaining disagreements
+(e.g.\ masking \texttt{uid=0} that the oracle keeps, or keeping a user name that the oracle masks) cancel out.
+De-duplicating templates within 100-line windows (L4) removes 92--96\% of tokens, bringing a 100-line window
+down to about 300--500 tokens. With regex-masked messages instead of oracle templates, the saving is only
+0.4--0.9 points lower, so no trained parser is needed.
+
+\textbf{Masking removes the digit-splitting penalty but exposes placeholder cost.} After masking, Qwen~2.5 is
+exactly as efficient as GPT-4o (13.5 vs.\ 13.7 tokens per line), confirming that its gap on raw logs came from
+digits. The ranking now changes the other way: encoder-era tokenizers become the least efficient (19--24 tokens per line),
+partly because the placeholder \texttt{<*>} itself costs three (BERT, RoBERTa) or four (T5) tokens
+instead of one or two. Placeholder strings should therefore be chosen per tokenizer, or added as special tokens.
+
+\textbf{Log-specific tokenizers help only in-domain} (Figure~\ref{fig:domain-bpe}). An in-domain BPE trained on just
+1{,}000 lines of the target system reaches a median of 3.02 characters per token, 12\% better than GPT-4o (2.70),
+with a vocabulary that saturates at 0.5k--3.4k entries, roughly 1\% of GPT-4o's 200k.
+A generic log tokenizer trained on the 15 other systems is worse than GPT-4o at every vocabulary size
+(median 1.65, 2.12 and 2.39 chars/token for 1k, 4k and 16k). This extends ContraLog's observation that log
+tokenizers transfer poorly across datasets~\cite{contralog2026}: on held-out systems, they also lose to
+general-purpose LLM tokenizers, whose broad training data covers more of the variety of log formats.
+
+\subsection{RQ4: Downstream effect on anomaly detection}
+\label{sec:rq4}
+
+\begin{table}[t]
+\centering
+\caption{Downstream probe on BGL (TF-IDF bag of token ids + logistic regression; chronological 80/20 split).
+\emph{F1 (unseen)}: test lines whose input does not occur in the training split.}
+\label{tab:downstream}
+\small
+\input{tables/tab_downstream}
+\end{table}
+
+Table~\ref{tab:downstream} reports the probe. Three observations stand out.
+
+\textbf{Token savings come at no measurable accuracy cost.} With GPT-4o, regex-masked messages need
+9.4 tokens per line instead of 67.3 for raw lines ($7.2\times$ fewer), and the F1 score is unchanged (0.989 in both cases).
+On test inputs never seen during training, F1 stays between 0.984 and 0.989 in all settings.
+For this detector, the parameters and headers removed by masking carry almost no additional anomaly signal.
+
+\textbf{Digit splitting is a pure cost here.} On raw lines Qwen~2.5 needs 46\% more tokens than GPT-4o
+(98.4 vs.\ 67.3 per line) and reaches the same F1 (0.989). Encoder-era tokenizers lose 1.2--1.4 F1 points
+on raw lines, mainly through lower precision (0.970--0.973 vs.\ 0.998), but the gap vanishes once headers are removed.
+
+\textbf{After masking, the tokenizer no longer matters.} Masking reduces the 474{,}797 raw inputs to 791 distinct
+masked messages. Every general tokenizer separates these equally well, and all four obtain identical scores.
+
+These results should be read with care. Line-level anomaly detection on BGL is known to be easy, and all
+settings reach F1 between 0.976 and 0.990, so the probe has little room to reveal subtle information
+loss. Harder settings, such as session-level detection, other datasets or LLM-based detectors that reason over
+parameter values, may be more sensitive to what masking removes.
+
+% =====================================================================
+\section{Discussion}
+\label{sec:discussion}
+% =====================================================================
+\paragraph{Practical recommendations.}
+\begin{enumerate}
+  \item \textbf{Do not budget log prompts with prose heuristics.} Use about 2.5 characters per token for
+  digit-grouping tokenizers and 1.7--1.9 for digit-splitting ones, or better, count with the target tokenizer.
+  \item \textbf{Check how the tokenizer handles digits before choosing a model for raw logs.} On raw logs, a digit-splitting
+  tokenizer costs about 40\% more tokens, which means proportionally higher API cost and fewer lines per context.
+  \item \textbf{Strip headers and mask variables before prompting} unless the task needs them (e.g.\ temporal
+  reasoning). Regex masking captures essentially all the token savings of a full log parser.
+  \item \textbf{Aggregate repeated templates.} Window-level de-duplication is the single largest saving
+  (over 90\%) and is a natural fit for prompting LLMs with summaries of log windows.
+  \item \textbf{Match the placeholder to the tokenizer.} Choose a placeholder that encodes as a single token,
+  or register it as a special token.
+  \item \textbf{Train a log tokenizer only for a specific system.} In-domain BPE with a tiny vocabulary beats
+  general tokenizers; a generic cross-system log tokenizer does not.
+\end{enumerate}
+
+\paragraph{Token savings vs.\ information.} Every token-saving step removes information. Headers carry
+timestamps and node ids that matter for temporal and topological reasoning; masked parameters may carry the
+very anomaly signal (e.g.\ an unusual error code). Section~\ref{sec:rq4} shows how this trade-off plays out for one
+detector on one dataset. Practitioners should treat the pre-processing level as a tunable parameter rather than a fixed step.
+
+% =====================================================================
+\section{Threats to Validity}
+% =====================================================================
+\textbf{Sample size and representativeness.} We use the 2{,}000-line Loghub samples, which are the standard
+annotated subsets but may not represent full logs or modern cloud-native (e.g.\ JSON-structured) logs.
+\textbf{Lexical classes.} Our regular expressions are heuristic; misclassified characters shift the attribution in
+RQ2 but do not affect token counts in RQ1. \textbf{Prose reference.} WikiText is encyclopaedic English; other reference
+corpora would change absolute penalties, but not the comparison across tokenizers on logs.
+\textbf{Tokenizer versions.} We use public tokenizer files at the time of writing; Llama~3 and Gemma~2 tokenizers were
+obtained from ungated public mirrors of the official releases.
+\textbf{Downstream probe.} RQ4 uses a single dataset, a subsample and a linear model; it shows whether signal survives
+tokenization and masking, not how LLM-based detectors would perform.
+
+% =====================================================================
+\section{Conclusion}
+% =====================================================================
+We measured how 11 widely used tokenizers encode system logs. Logs cost roughly twice as many tokens per character as
+prose. Most of these tokens go to variable fields, and whether a tokenizer splits digits individually changes its log cost by
+about 40\%, which reverses the efficiency ranking observed on prose. Simple header removal, regex masking and template
+de-duplication remove 60--96\% of the tokens without a trained parser. We hope these measurements help practitioners
+estimate the cost of LLM-based log analytics and help researchers design token-aware log pipelines and tokenizers.
+
+\paragraph{Data and code availability.} All code, intermediate results and figures are available at
+\url{https://github.com/TODO/log-tokenizer-study}.
+
+\paragraph{Use of AI tools.} TODO: describe how AI assistants were used (e.g.\ for code and drafting), in line with arXiv's
+policy that authors are fully responsible for the content.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

@@ -1,0 +1,23 @@
+\begin{tabular}{llrrrrr}
+\toprule
+Input & Tokenizer & Tokens/line & Precision & Recall & F1 & F1 (unseen) \\
+\midrule
+raw line & GPT-4o (o200k) & 67.3 & 0.998 & 0.980 & 0.989 & 0.989 \\
+raw line & Qwen 2.5 & 98.4 & 0.999 & 0.980 & 0.989 & 0.989 \\
+raw line & BERT (uncased) & 75.6 & 0.973 & 0.982 & 0.977 & 0.977 \\
+raw line & T5 & 74.1 & 0.970 & 0.981 & 0.975 & 0.975 \\
+raw line & in-domain BPE 4k & 68.9 & 0.993 & 0.981 & 0.987 & 0.987 \\
+\midrule
+message only & GPT-4o (o200k) & 14.0 & 1.000 & 0.979 & 0.989 & 0.988 \\
+message only & Qwen 2.5 & 17.3 & 1.000 & 0.979 & 0.989 & 0.988 \\
+message only & BERT (uncased) & 15.5 & 0.999 & 0.980 & 0.989 & 0.987 \\
+message only & T5 & 17.0 & 0.999 & 0.979 & 0.989 & 0.987 \\
+message only & in-domain BPE 4k & 14.6 & 0.999 & 0.980 & 0.990 & 0.988 \\
+\midrule
+regex-masked message & GPT-4o (o200k) & 9.4 & 1.000 & 0.979 & 0.989 & 0.984 \\
+regex-masked message & Qwen 2.5 & 9.1 & 1.000 & 0.979 & 0.989 & 0.984 \\
+regex-masked message & BERT (uncased) & 13.3 & 1.000 & 0.979 & 0.989 & 0.984 \\
+regex-masked message & T5 & 15.8 & 1.000 & 0.979 & 0.989 & 0.984 \\
+regex-masked message & in-domain BPE 4k & 14.9 & 1.000 & 0.980 & 0.990 & 0.985 \\
+\bottomrule
+\end{tabular}

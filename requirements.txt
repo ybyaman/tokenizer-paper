@@ -1,0 +1,11 @@
+tiktoken
+transformers
+tokenizers
+sentencepiece
+protobuf
+pandas
+pyarrow
+numpy
+scipy
+scikit-learn
+matplotlib

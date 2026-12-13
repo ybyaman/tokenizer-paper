@@ -1,0 +1,18 @@
+\begin{tabular}{llrrrrrrr}
+\toprule
+Tokenizer & Algorithm & $|V|$ & \multicolumn{2}{c}{chars/token} & Log & Tokens & Var.\ & UNK \\
+ & & & prose & logs & penalty & vs.\ o200k & share & rate \\
+\midrule
+GPT-4o (o200k) & byte-level BPE & 200k & 4.56 & 2.60 & 1.75$\times$ & 1.00 & 61\% & 0.00\% \\
+Llama 3 & byte-level BPE & 128k & 4.52 & 2.59 & 1.74$\times$ & 1.00 & 61\% & 0.00\% \\
+GPT-4 (cl100k) & byte-level BPE & 100k & 4.52 & 2.59 & 1.74$\times$ & 1.00 & 61\% & 0.00\% \\
+Phi-4 & byte-level BPE & 100k & 4.52 & 2.59 & 1.74$\times$ & 1.00 & 61\% & 0.00\% \\
+DeepSeek-V3 & byte-level BPE & 129k & 4.55 & 2.52 & 1.81$\times$ & 1.03 & 60\% & 0.00\% \\
+RoBERTa & byte-level BPE & 50k & 4.62 & 2.44 & 1.90$\times$ & 1.07 & 60\% & 0.00\% \\
+BERT (uncased) & WordPiece & 31k & 4.67 & 2.34 & 1.99$\times$ & 1.11 & 62\% & 0.00\% \\
+T5 & SentencePiece Unigram & 32k & 4.07 & 2.19 & 1.86$\times$ & 1.19 & 57\% & 0.14\% \\
+Qwen 2.5 & byte-level BPE & 152k & 4.36 & 1.89 & 2.31$\times$ & 1.38 & 71\% & 0.00\% \\
+Gemma 2 & SentencePiece BPE & 256k & 4.50 & 1.84 & 2.45$\times$ & 1.42 & 71\% & 0.00\% \\
+Mistral v0.3 & SentencePiece BPE & 33k & 4.00 & 1.74 & 2.30$\times$ & 1.50 & 69\% & 0.00\% \\
+\bottomrule
+\end{tabular}

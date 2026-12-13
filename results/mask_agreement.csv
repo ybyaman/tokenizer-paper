@@ -1,0 +1,17 @@
+,mask_template_agreement
+Android,0.714
+Apache,0.576
+BGL,0.543
+Hadoop,0.754
+HDFS,0.811
+HealthApp,0.8655
+HPC,0.9265
+Linux,0.283
+Mac,0.5215
+OpenSSH,0.4055
+OpenStack,0.4065
+Proxifier,0.524
+Spark,0.8
+Thunderbird,0.804
+Windows,0.7025
+Zookeeper,0.991
