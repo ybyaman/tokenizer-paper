@@ -4,7 +4,9 @@ For every target dataset D we evaluate on the last 1,000 lines of D and compare:
   * general LLM tokenizers (best = GPT-4o o200k, plus a digit-splitting one, Qwen 2.5)
   * LOO-log BPE   : byte-level BPE trained on all lines of the 15 *other* datasets
   * in-domain BPE : byte-level BPE trained on the first 1,000 lines of D
-for vocabulary sizes 1k, 4k and 16k.
+for vocabulary sizes 1k, 4k and 16k, each with two pre-tokenisation settings:
+  * split    : standard byte-level pre-tokenisation (GPT-2 regex: splits on spaces/punctuation)
+  * no-split : whole lines, no pre-tokenisation, so merges may cross spaces (as in ContraLog)
 """
 from __future__ import annotations
 
@@ -24,9 +26,9 @@ VOCABS = [1000, 4000, 16000]
 SPLIT = 1000
 
 
-def train_bpe(lines, vocab):
+def train_bpe(lines, vocab, split=True):
     tok = Tokenizer(models.BPE())
-    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=split)
     tok.decoder = decoders.ByteLevel()
     tr = trainers.BpeTrainer(vocab_size=vocab, min_frequency=2, show_progress=False,
                              initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
@@ -52,10 +54,13 @@ def main():
         others = [x for o in DATASETS if o != d for x in raw[o]]
         for v in VOCABS:
             for kind, train in [("LOO-log BPE", others), ("in-domain BPE", raw[d][:SPLIT])]:
-                tok = train_bpe(train, v)
-                T = count(tok, test)
-                rows.append({"dataset": d, "tokenizer": f"{kind} {v//1000}k", "kind": kind,
-                             "vocab": tok.get_vocab_size(), "tokens": T, "chars_per_token": chars / T})
+                for split in (True, False):
+                    tok = train_bpe(train, v, split=split)
+                    T = count(tok, test)
+                    suffix = "" if split else " no-split"
+                    rows.append({"dataset": d, "tokenizer": f"{kind} {v//1000}k{suffix}", "kind": kind,
+                                 "pretok": "split" if split else "no-split",
+                                 "vocab": tok.get_vocab_size(), "tokens": T, "chars_per_token": chars / T})
         print(d, flush=True)
     pd.DataFrame(rows).to_csv(OUT / "rq3b_domain_bpe.csv", index=False)
 

@@ -72,8 +72,9 @@ kelime tokenizer'ının (BPE~\cite{sennrich2016bpe}, WordPiece~\cite{devlin2019b
 ürettiği \emph{tokenleri} görür.
 
 Bir log satırının kaç tokene dönüştüğü üç açıdan önemlidir. BDM çıkarımının parasal maliyeti ve gecikmesi token sayısıyla
-ölçeklenir; son çalışmalar BDM tabanlı tespitin değerlendirme çalıştırması başına yüzlerce ile binlerce dolar arasında
-maliyet doğurduğunu bildirmektedir~\cite{fame2026,llmlogbench2026}. Bağlam pencereleri token cinsinden ölçüldüğünden,
+ölçeklenir; kıyaslama çalışmaları tahmin başına API maliyetlerini raporlamaktadır~\cite{llmlogbench2026} ve öncü
+BDM'leri bir test setinin her satırı üzerinde çalıştırmanın değerlendirme çalıştırması başına yüzlerce ile binlerce dolar
+arasında maliyet doğuracağı tahmin edilmiştir~\cite{fame2026}. Bağlam pencereleri token cinsinden ölçüldüğünden,
 token verimliliği bir istemin (prompt) ya da bir modelin girdi penceresinin (ör. BERT tarzı modeller için 512
 token~\cite{lee2021lanobert}) kaç log satırı alabileceğini belirler. Son olarak, bir tokenizer'ın tanımlayıcıları,
 sayıları ve adresleri nasıl parçaladığı, bir modelin bunlardan ne öğrenebileceğini şekillendirir.
@@ -133,12 +134,15 @@ biz ise log hacmini tokenlere dönüştüren bileşeni, yani tokenizer'ı inceli
 Genellikle doğurganlık (kelime başına token) veya token başına karakter olarak ölçülen tokenizer verimliliği diller arasında
 büyük farklılıklar gösterir~\cite{rust2021tokenizer,petrov2023unfairness}. Rakamların ele alınışı BDM tokenizer'ları arasında
 farklılık gösterir (tekil rakamlar ya da üç rakama kadar öbekler) ve aritmetik yeteneği
-etkiler~\cite{singh2024tokenization}. Çalışmamıza en yakın olan ContraLog, log anomali tespiti için 4{.}096 girdili bir BPE
-tokenizer'ı eğitir, HDFS ve BGL üzerinde mesaj başına token sayılarını raporlar ve bir log veri setine göre eğitilmiş
-tokenizer'ların başka bir veri setine zayıf aktarıldığını gözlemler~\cite{contralog2026}. Özel tokenizer'ların komut satırı
-loglarını BERT'inkinden daha iyi sıkıştırdığı da gösterilmiştir~\cite{cmdline2024}. Biz bu gözlemleri tek bir özel
-tokenizer'dan, alan düzeyinde atama ile 16 sistem üzerinde 11 genel amaçlı tokenizer'ın sistematik karşılaştırmasına
-genişletiyoruz.
+etkiler~\cite{singh2024tokenization}. Çalışmamıza en yakın olan ContraLog, bir log anomali tespit yöntemidir ve
+token'ların bir şablonun daha büyük kısımlarını kapsayabilmesi için metni boşluklardan önceden bölmeden, veri setine özgü bir
+BPE tokenizer'ı (512--4{.}096 girdi) eğitir. Bir ekte bu tokenizer'ı HDFS, BGL ve Thunderbird üzerinde BERT-base ile
+karşılaştırır ve HDFS ya da BGL'ye göre eğitilmiş bir tokenizer'ın diğer veri setinde iki katından fazla token
+gerektirdiğini gösterir~\cite{contralog2026}. Yürütme logları üzerinde eğitilmiş özel tokenizer'ların, daha küçük kelime
+dağarcıklarına rağmen komut satırlarını BERT'inki gibi alan dışı tokenizer'lardan daha iyi sıkıştırdığı da
+gösterilmiştir~\cite{cmdline2024}. Her iki çalışmada da tokenizer bir tespit modelinin bileşenidir. Biz ise tokenizasyonun
+kendisini inceliyoruz: 16 sistem üzerinde 11 genel amaçlı tokenizer'ın düz metin referansına karşı sistematik
+karşılaştırması, alan düzeyinde atama ve ön işleme analizi.
 
 % =====================================================================
 \section{Yöntem}
@@ -195,10 +199,15 @@ maskelenmiş mesajlar kullanılarak, farklı şablonları ve tekrar sayılarıyl
 Düzenli ifade maskeleyicinin ne kadar bilgi koruduğunu tahmin etmek için \emph{şablon uyumunu}, yani bitişik yer
 tutucular normalleştirildikten sonra maskelenmiş mesajı gerçek şablonla aynı olan satırların payını raporluyoruz.
 
-\paragraph{Loglara özgü tokenizer'lar.} ContraLog'u~\cite{contralog2026} izleyerek, loglar üzerinde 1k, 4k ve 16k kelime
-dağarcığı boyutlarında bayt düzeyli BPE tokenizer'ları iki ayarda eğitiyoruz: \emph{birini dışarıda bırak} (diğer 15 sistem
-üzerinde eğitilmiş, yani genel bir ``log tokenizer'ı'') ve \emph{alan içi} (hedef sistemin ilk 1{.}000 satırı üzerinde
-eğitilmiş). Tüm tokenizer'lar her sistemin son 1{.}000 satırı üzerinde değerlendirilir.
+\paragraph{Loglara özgü tokenizer'lar.} ContraLog'dan~\cite{contralog2026} esinlenerek, ham log satırları üzerinde 1k, 4k
+ve 16k kelime dağarcığı boyutlarında bayt düzeyli BPE tokenizer'ları iki ayarda eğitiyoruz: \emph{birini dışarıda bırak}
+(diğer 15 sistem üzerinde eğitilmiş, yani genel bir ``log tokenizer'ı'') ve \emph{alan içi} (hedef sistemin ilk 1{.}000
+satırı üzerinde eğitilmiş). Ön bölmeyi de değiştiriyoruz: \emph{bölmeli} ayar, genel BDM tokenizer'larında olduğu gibi,
+birleştirmeden önce metni boşluk ve noktalama işaretlerinden bölen standart GPT-2 bayt düzeyli ön bölücüyü kullanır;
+\emph{bölmesiz} ayar ise ContraLog'da olduğu gibi tüm satırlar üzerinde eğitilir, böylece birleştirmeler boşlukları
+aşabilir. Tüm tokenizer'lar her sistemin son 1{.}000 satırı üzerinde değerlendirilir. Her veri seti için tokenizer'ını log
+mesajları (başlık çıkarılmış) üzerinde eğiten ContraLog'un aksine, biz ham satırlar üzerinde eğitip ayrılmış satırlar üzerinde
+değerlendiriyoruz.
 
 \subsection{Aşağı yönlü deneme (AS4)}
 Tam BGL logunu~\cite{oliner2007supercomputers} (4.75 milyon satır, \%7.3'ü alarm olarak etiketli) kullanıyor, CPU bütçesi

@@ -63,8 +63,9 @@ These models never see characters; they see \emph{tokens} produced by a subword 
 vocabulary was learned from web text, code and books.
 
 The number of tokens a log line turns into matters in three ways. Monetary cost and latency of LLM
-inference scale with tokens; recent studies report LLM-based detection costs of hundreds to
-thousands of dollars per evaluation run~\cite{fame2026,llmlogbench2026}. Context windows are measured
+inference scale with tokens; benchmarks report API costs per prediction~\cite{llmlogbench2026}, and
+running frontier LLMs over every line of a test set has been estimated to cost hundreds to thousands of
+dollars per evaluation run~\cite{fame2026}. Context windows are measured
 in tokens, so token efficiency determines how many log lines fit into a prompt or a model's
 input window (e.g., 512 tokens for BERT-style models~\cite{lee2021lanobert}). Finally, the way a tokenizer
 fragments identifiers, numbers and addresses shapes what a model can learn from them.
@@ -123,11 +124,15 @@ we examine the tokenizer, the component that turns log volume into tokens.
 Tokenizer efficiency, often measured as fertility (tokens per word) or characters per token, varies widely
 across languages~\cite{rust2021tokenizer,petrov2023unfairness}. Digit handling differs between LLM
 tokenizers (individual digits vs.\ chunks of up to three digits) and affects arithmetic
-ability~\cite{singh2024tokenization}. Closest to our work, ContraLog fits a 4{,}096-entry BPE tokenizer for log
-anomaly detection, reports tokens per message on HDFS and BGL, and observes that tokenizers fitted to one log
-dataset transfer poorly to another~\cite{contralog2026}. Custom tokenizers have also been shown to compress
-command-line logs better than BERT's~\cite{cmdline2024}. We extend these observations from one custom tokenizer
-to a systematic comparison of 11 general-purpose tokenizers on 16 systems, with field-level attribution.
+ability~\cite{singh2024tokenization}. Closest to our work, ContraLog, a log anomaly detection method, fits a
+dataset-specific BPE tokenizer (512--4{,}096 entries) without pre-tokenizing on spaces, so that tokens can
+span larger parts of a template. In an appendix it compares this tokenizer with BERT-base on HDFS, BGL and
+Thunderbird, and shows that a tokenizer fitted to HDFS or BGL needs more than twice as many tokens on the other
+dataset~\cite{contralog2026}. Custom tokenizers trained on execution logs have also been shown to compress
+command lines better than out-of-domain tokenizers such as BERT's, despite smaller vocabularies~\cite{cmdline2024}.
+In both works the tokenizer is a component of a detection model. We study tokenization itself: a systematic
+comparison of 11 general-purpose tokenizers on 16 systems against a prose reference, with field-level
+attribution and an analysis of pre-processing.
 
 % =====================================================================
 \section{Methodology}
@@ -184,10 +189,14 @@ using either oracle templates or the regex-masked messages.
 To estimate how much information the regex masker keeps, we report its \emph{template agreement}: the share
 of lines whose masked message equals the ground-truth template after normalising adjacent placeholders.
 
-\paragraph{Log-specific tokenizers.} Following ContraLog~\cite{contralog2026}, we train byte-level BPE
-tokenizers on logs with vocabulary sizes of 1k, 4k and 16k, in two settings: \emph{leave-one-out}
+\paragraph{Log-specific tokenizers.} Inspired by ContraLog~\cite{contralog2026}, we train byte-level BPE
+tokenizers on raw log lines with vocabulary sizes of 1k, 4k and 16k, in two settings: \emph{leave-one-out}
 (trained on the 15 other systems, i.e.\ a generic ``log tokenizer'') and \emph{in-domain} (trained on the
-first 1{,}000 lines of the target system). All tokenizers are evaluated on the last 1{,}000 lines of each system.
+first 1{,}000 lines of the target system). We also vary pre-tokenization: \emph{split} uses the standard
+GPT-2 byte-level pre-tokenizer, which splits text at spaces and punctuation before merging, as general LLM
+tokenizers do; \emph{no-split} trains on whole lines, so merges may cross spaces, as in ContraLog. All tokenizers are
+evaluated on the last 1{,}000 lines of each system. Unlike ContraLog, which fits one tokenizer per dataset on log
+messages (header removed), we train on raw lines and evaluate on held-out lines.
 
 \subsection{Downstream probe (RQ4)}
 We use the full BGL log~\cite{oliner2007supercomputers} (4.75M lines, 7.3\% labelled as alerts),
